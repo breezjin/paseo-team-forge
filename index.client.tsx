@@ -3,24 +3,37 @@ import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { ComposerHandoffToggle } from "./client/ComposerHandoffToggle";
 import { GlobalTeamsScreen } from "./client/GlobalTeamsScreen";
 import { NewWorkspaceTeamField } from "./client/NewWorkspaceTeamField";
+import { SessionDashboardScreen } from "./client/SessionDashboardScreen";
 import { teamForgeMessages, useTeamForgeI18n } from "./client/i18n";
 import { TeamForgeSettingsScreen } from "./client/TeamForgeSettingsScreen";
+import { WorkspaceTeamBadge } from "./client/WorkspaceTeamBadge";
 import { WorkspaceTeamPanel } from "./client/WorkspaceTeamPanel";
 import { handoffOrchestratorRpc } from "./shared/rpc";
 
 const GLOBAL_TEAMS_SCREEN_ID = "global-teams";
+const SESSION_DASHBOARD_SCREEN_ID = "session-dashboard";
 const LANGUAGE_SETTINGS_SCREEN_ID = "team-forge-language";
 const WORKSPACE_PANEL_ID = "team-forge-panel";
 
 function TeamForgeSidebarItem({ currentScreen, openScreen }: PluginSidebarItemProps) {
   const { t } = useTeamForgeI18n();
   return (
-    <SidebarRow
-      icon="Users"
-      label={t("nav.pluginName")}
-      active={currentScreen?.screenId === GLOBAL_TEAMS_SCREEN_ID}
-      onPress={() => openScreen({ screenId: GLOBAL_TEAMS_SCREEN_ID })}
-    />
+    <>
+      <SidebarRow
+        id="teams"
+        icon="Users"
+        label={t("nav.pluginName")}
+        active={currentScreen?.screenId === GLOBAL_TEAMS_SCREEN_ID}
+        onPress={() => openScreen({ screenId: GLOBAL_TEAMS_SCREEN_ID })}
+      />
+      <SidebarRow
+        id="dashboard"
+        icon="Activity"
+        label={t("nav.dashboardTitle")}
+        active={currentScreen?.screenId === SESSION_DASHBOARD_SCREEN_ID}
+        onPress={() => openScreen({ screenId: SESSION_DASHBOARD_SCREEN_ID })}
+      />
+    </>
   );
 }
 
@@ -29,6 +42,12 @@ export default function contribute(client: PluginClientContext) {
     id: GLOBAL_TEAMS_SCREEN_ID,
     title: teamForgeMessages.message("nav.pluginName"),
     Component: GlobalTeamsScreen,
+  });
+
+  client.addScreen({
+    id: SESSION_DASHBOARD_SCREEN_ID,
+    title: teamForgeMessages.message("nav.dashboardTitle"),
+    Component: SessionDashboardScreen,
   });
 
   client.addScreen({
@@ -57,6 +76,16 @@ export default function contribute(client: PluginClientContext) {
     locations: ["workspace", "explorer"],
     Component: WorkspaceTeamPanel,
   });
+
+  // Live active/attention badge on each workspace row in the Paseo sidebar
+  if (typeof client.addWorkspaceRowBadgeItem === "function") {
+    client.addWorkspaceRowBadgeItem({
+      id: "team-forge-live-badge",
+      title: teamForgeMessages.message("nav.dashboardTitle"),
+      icon: "Activity",
+      Component: WorkspaceTeamBadge,
+    });
+  }
 
   // Optional Team Forge template selector on Paseo's New workspace screen
   if (typeof client.addNewWorkspaceItem === "function") {
@@ -96,6 +125,17 @@ export default function contribute(client: PluginClientContext) {
     context: "global",
     onSelect({ openScreen }) {
       openScreen({ screenId: GLOBAL_TEAMS_SCREEN_ID });
+    },
+  });
+
+  client.addCommandCenterItem({
+    id: "open-session-dashboard",
+    title: teamForgeMessages.message("nav.cmdOpenDashboard"),
+    icon: "Activity",
+    keywords: ["dashboard", "session", "monitor", "live", "대시보드", "세션"],
+    context: "global",
+    onSelect({ openScreen }) {
+      openScreen({ screenId: SESSION_DASHBOARD_SCREEN_ID });
     },
   });
 

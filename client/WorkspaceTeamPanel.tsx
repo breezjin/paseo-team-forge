@@ -11,6 +11,7 @@ import {
   deleteWorkspaceOverlayRpc,
   generateWorkspaceOverlayRpc,
   getWorkspaceTeamRpc,
+  handoffOrchestratorRpc,
   listGlobalTeamsRpc,
   listProvidersRpc,
   saveWorkspaceOverlayRpc,
@@ -27,6 +28,7 @@ import {
 import { LanguagePickerBar } from "./LanguagePickerBar";
 import { OrchestratorHandoffCard } from "./OrchestratorHandoffCard";
 import { ProviderModelPicker } from "./ProviderModelPicker";
+import { SessionDashboardView } from "./SessionDashboardView";
 import { useTeamForgeI18n } from "./i18n";
 import {
   ActionButton,
@@ -202,6 +204,21 @@ export function WorkspaceTeamPanel({
   const saveWorkspaceOverlay = useRpc(saveWorkspaceOverlayRpc);
   const deleteWorkspaceOverlay = useRpc(deleteWorkspaceOverlayRpc);
   const generateWorkspaceOverlay = useRpc(generateWorkspaceOverlayRpc);
+  const handoffOrchestrator = useRpc(handoffOrchestratorRpc);
+
+  const quickHandoffMutation = useMutation({
+    mutationFn: (agentId: string) =>
+      handoffOrchestrator({ workspaceId, sourceAgentId: agentId }),
+    onSuccess: (res) => {
+      toast.show(t("handoff.toastSuccess", { title: res.title }), { variant: "success" });
+      if (res.newAgentId && navigation?.openAgent) {
+        navigation.openAgent({ agentId: res.newAgentId });
+      }
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : String(err));
+    },
+  });
 
   const workspaceQueryKey = useMemo(
     () => ["teamForge", "workspace", workspaceId] as const,
@@ -223,7 +240,7 @@ export function WorkspaceTeamPanel({
     queryFn: () => getWorkspaceTeam({ workspaceId }),
   });
 
-  const [tab, setTab] = useState<"roster" | "edit">("roster");
+  const [tab, setTab] = useState<"dashboard" | "roster" | "edit">("dashboard");
   const [form, setForm] = useState<OverlayFormState | null>(null);
   const [expandedOverrides, setExpandedOverrides] = useState<Record<string, boolean>>({});
   const [showPromptPreview, setShowPromptPreview] = useState(false);
@@ -561,27 +578,57 @@ export function WorkspaceTeamPanel({
               compact
               theme={theme}
               onPress={() => {
-                if (tab === "roster") {
+                if (tab !== "edit") {
                   openEditor(undefined, true);
                 } else {
                   setPromptOpen((open) => !open);
                 }
               }}
             />
-            <ActionButton
-              label={tab === "roster" ? t("workspace.tabEdit") : t("workspace.tabRoster")}
-              variant={tab === "roster" ? "primary" : "secondary"}
-              compact
-              theme={theme}
-              onPress={() => {
-                if (tab === "roster") {
-                  openEditor();
-                } else {
-                  setTab("roster");
-                }
-              }}
-            />
           </View>
+        </View>
+
+        {/* Workspace Panel Tabs: Live Dashboard / Team Roster / Edit Overlay */}
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+          {(
+            [
+              { id: "dashboard", label: t("workspace.tabDashboard") },
+              { id: "roster", label: t("workspace.tabRoster") },
+              { id: "edit", label: t("workspace.tabEdit") },
+            ] as const
+          ).map((item) => {
+            const active = tab === item.id;
+            return (
+              <Pressable
+                key={item.id}
+                onPress={() => {
+                  if (item.id === "edit") {
+                    openEditor();
+                  } else {
+                    setTab(item.id);
+                  }
+                }}
+                style={{
+                  backgroundColor: active ? theme.colors.accent : theme.colors.surface1,
+                  borderWidth: 1,
+                  borderColor: active ? theme.colors.accent : theme.colors.border,
+                  borderRadius: 7,
+                  paddingHorizontal: 11,
+                  paddingVertical: 5,
+                }}
+              >
+                <Text
+                  style={{
+                    color: active ? theme.colors.accentForeground : theme.colors.foreground,
+                    fontSize: 12,
+                    fontWeight: "700",
+                  }}
+                >
+                  {item.label}
+                </Text>
+              </Pressable>
+            );
+          })}
         </View>
       </View>
 
@@ -599,7 +646,19 @@ export function WorkspaceTeamPanel({
 
         <WarningBanner warnings={wsData?.warnings ?? []} title={t("common.warnings")} theme={theme} />
 
-        {tab === "roster" ? (
+        {tab === "dashboard" ? (
+          <SessionDashboardView
+            workspaceId={workspaceId}
+            theme={theme}
+            compact={layout.compact}
+            onOpenAgent={
+              navigation?.openAgent
+                ? (agentId) => navigation.openAgent({ agentId })
+                : undefined
+            }
+            onRequestHandoff={(agentId) => quickHandoffMutation.mutate(agentId)}
+          />
+        ) : tab === "roster" ? (
           !wsData?.overlay ? (
             <>
               <OrchestratorHandoffCard

@@ -591,6 +591,17 @@ const HandoffToolParamsSchema = z.object({
 export function createHandoffAgentTool(options: {
   effectiveTeam: EffectiveTeam | null;
   sourceMetadata?: Record<string, unknown>;
+  onHandoffComplete?: (result: {
+    workspaceId: string;
+    sourceAgentId: string;
+    newAgentId: string;
+    title: string;
+    provider: string;
+    model: string;
+    generation: number;
+    teamId?: string | null;
+    teamName?: string | null;
+  }) => void;
 }) {
   return defineAgentTool({
     name: "team_forge_handoff",
@@ -642,6 +653,18 @@ export function createHandoffAgentTool(options: {
         prompt: args.briefing,
         parent: context.agent.id,
         metadata,
+      });
+
+      options.onHandoffComplete?.({
+        workspaceId,
+        sourceAgentId: context.agent.id,
+        newAgentId: newAgent.id,
+        title,
+        provider: selection.provider,
+        model: selection.model,
+        generation,
+        teamId: options.effectiveTeam?.globalTeamId ?? null,
+        teamName: options.effectiveTeam?.globalTeamName ?? null,
       });
 
       return {

@@ -1,0 +1,255 @@
+import type { PaseoApi } from "@getpaseo/client";
+import type { PluginHookAgent } from "@getpaseo/plugin/server";
+import { describe, expect, it } from "vitest";
+import type { DashboardStreamMessage } from "../shared/dashboard";
+import type { EffectiveTeam } from "../shared/schema";
+import { HANDOFF_METADATA_KEYS } from "./handoff";
+import { TeamForgeSessionTracker } from "./session-tracker";
+
+function makeHookAgent(overrides: Partial<PluginHookAgent> = {}): PluginHookAgent {
+  return {
+    id: overrides.id ?? "agent-orch-1",
+    workspaceId: overrides.workspaceId ?? "ws-1",
+    parentAgentId: overrides.parentAgentId ?? null,
+    provider: overrides.provider ?? "claude",
+    cwd: overrides.cwd ?? "/tmp/demo-ws",
+    background: overrides.background ?? false,
+    title: overrides.title ?? "Lead Orchestrator",
+    metadata: overrides.metadata ?? {
+      "teamForge.teamId": "core",
+      "teamForge.teamName": "Core Team",
+    },
+  };
+}
+
+describe("TeamForgeSessionTracker", () => {
+  it("tracks lifecycle hooks, ignores internal generators, and streams scoped events", () => {
+    const tracker = new TeamForgeSessionTracker();
+    const globalMessages: DashboardStreamMessage[] = [];
+    const ws1Messages: DashboardStreamMessage[] = [];
+    const ws2Messages: DashboardStreamMessage[] = [];
+
+    const unsubGlobal = tracker.subscribe(undefined, (m) => globalMessages.push(m));
+    const unsubWs1 = tracker.subscribe("ws-1", (m) => ws1Messages.push(m));
+    const unsubWs2 = tracker.subscribe("ws-2", (m) => ws2Messages.push(m));
+
+    const orch = makeHookAgent({ id: "orch-1", workspaceId: "ws-1" });
+    tracker.onAgentCreated(orch);
+    tracker.onTurnBefore(orch);
+    tracker.onPermissionBefore(orch, { id: "perm-1", toolName: "bash" } as never);
+    tracker.onPermissionAfter(
+      orch,
+      { id: "perm-1", toolName: "bash" } as never,
+      { behavior: "allow" } as never,
+    );
+    tracker.onTurnAfter(orch, { kind: "completed" });
+
+    // Internal generator agent should be silently excluded
+    const internalGen = makeHookAgent({
+      id: "gen-internal",
+      workspaceId: "ws-1",
+      metadata: { [HANDOFF_METADATA_KEYS.internalGenerator]: true },
+    });
+    tracker.onAgentCreated(internalGen);
+    tracker.onTurnBefore(internalGen);
+
+    expect(globalMessages.length).toBe(5);
+    expect(ws1Messages.length).toBe(5);
+    expect(ws2Messages.length).toBe(0);
+    expect(tracker.getRecentEvents("ws-1").map((e) => e.kind)).toEqual([
+      "turn_completed",
+      "permission_resolved",
+      "permission_requested",
+      "turn_started",
+      "agent_created",
+    ]);
+
+    unsubGlobal();
+    unsubWs1();
+    unsubWs2();
+
+    tracker.onHandoffExecuted({
+      workspaceId: "ws-1",
+      sourceAgentId: "orch-1",
+      newAgentId: "orch-2",
+      title: "Lead Orchestrator (Handoff #2)",
+      generation: 2,
+      provider: "claude",
+      model: "claude-opus-4-6",
+      teamId: "core",
+      teamName: "Core Team",
+    });
+
+    // No new messages delivered after unsubscribe, but event is recorded
+    expect(globalMessages.length).toBe(5);
+    expect(tracker.getRecentEvents("ws-1")[0].kind).toBe("handoff_executed");
+    expect(tracker.getRecentEvents("ws-1")[0].generation).toBe(2);
+  });
+
+  it("builds rich visual dashboard snapshots with resolved rosters, usage, and summary counts", async () => {
+    const wsDir = "/tmp/payments-api";
+    const effectiveTeam: EffectiveTeam = {
+      globalTeamId: "core",
+      globalTeamName: "Core Engineering",
+      inheritanceChain: ["core"],
+      orchestrator: {
+        provider: "claude",
+        model: "claude-opus-4-6",
+        basePrompt: "Coordinate the team.",
+      },
+      handoff: {
+        enabled: true,
+        preserveTeamRoster: true,
+        source: "global",
+      },
+      members: [
+        {
+          id: "architect",
+          role: "Software Architect",
+          provider: "claude",
+          model: "claude-opus-4-6",
+          prompt: "Review architecture.",
+          source: "global",
+        },
+        {
+          id: "qa",
+          role: "QA Engineer",
+          provider: "codex",
+          model: "gpt-5.3-codex",
+          prompt: "Write tests.",
+          source: "global",
+        },
+      ],
+      excludedMemberIds: [],
+      domainContext: {
+        files: [],
+        rules: [],
+        loadedFiles: [],
+      },
+      warnings: [],
+    };
+
+    const tracker = new TeamForgeSessionTracker();
+    tracker.onTurnBefore(makeHookAgent({ id: "orch-1", workspaceId: "ws-1" }));
+    tracker.onTurnAfter(makeHookAgent({ id: "orch-1", workspaceId: "ws-1" }), { kind: "completed" });
+
+    const mockPaseo = {
+      workspaces: {
+        list: async () => ({
+          entries: [
+            {
+              id: "ws-1",
+              name: "Payments API",
+              directory: wsDir,
+              branch: "feat/dashboard",
+            },
+          ],
+        }),
+      },
+      agents: {
+        list: async () => ({
+          entries: [
+            {
+              agent: {
+                id: "orch-1",
+                workspaceId: "ws-1",
+                title: "Orchestrator",
+                provider: "claude",
+                model: "claude-opus-4-6",
+                status: "running",
+                requiresAttention: false,
+                pendingPermissions: [],
+                backgroundWork: { count: 1 },
+                metadata: {
+                  "teamForge.teamId": "core",
+                  "teamForge.teamName": "Core Engineering",
+                  [HANDOFF_METADATA_KEYS.enabled]: true,
+                  [HANDOFF_METADATA_KEYS.generation]: 1,
+                },
+                lastUsage: {
+                  inputTokens: 40_000,
+                  outputTokens: 5_000,
+                  cachedInputTokens: 15_000,
+                  totalCostUsd: 0.35,
+                  contextWindowUsedTokens: 120_000,
+                  contextWindowMaxTokens: 200_000,
+                },
+                createdAt: "2026-01-01T00:00:00.000Z",
+                updatedAt: "2026-01-01T00:05:00.000Z",
+                lastActivityAt: "2026-01-01T00:05:00.000Z",
+              },
+            },
+            {
+              agent: {
+                id: "sub-qa",
+                workspaceId: "ws-1",
+                parentAgentId: "orch-1",
+                title: "QA Engineer — E2E suite",
+                provider: "codex",
+                model: "gpt-5.3-codex",
+                status: "idle",
+                requiresAttention: true,
+                attentionReason: "permission",
+                pendingPermissions: [{ id: "p-1" }],
+                metadata: {},
+                lastUsage: {
+                  inputTokens: 10_000,
+                  outputTokens: 2_000,
+                  totalCostUsd: 0.05,
+                },
+                createdAt: "2026-01-01T00:02:00.000Z",
+                updatedAt: "2026-01-01T00:04:00.000Z",
+              },
+            },
+            {
+              agent: {
+                id: "internal-hidden",
+                workspaceId: "ws-1",
+                title: "Internal Summarizer",
+                provider: "claude",
+                status: "closed",
+                metadata: { [HANDOFF_METADATA_KEYS.internalGenerator]: true },
+              },
+            },
+          ],
+        }),
+      },
+    } as unknown as PaseoApi;
+
+    const snapshot = await tracker.buildSnapshot({
+      paseo: mockPaseo,
+      includeClosed: true,
+      includeBackground: true,
+      resolveTeam: async () => ({ effectiveTeam }),
+    });
+
+    expect(snapshot.workspaces).toHaveLength(1);
+    expect(snapshot.workspaces[0].teamName).toBe("Core Engineering");
+    expect(snapshot.workspaces[0].handoffEnabled).toBe(true);
+    expect(snapshot.workspaces[0].roster).toHaveLength(2);
+
+    // QA roster member should match sub-qa!
+    const qaRoster = snapshot.workspaces[0].roster.find((m) => m.id === "qa");
+    expect(qaRoster?.activeSessionCount).toBe(1);
+    expect(qaRoster?.runningSessionCount).toBe(0);
+
+    // Internal generator agent must be excluded
+    expect(snapshot.sessions.map((s) => s.id)).toEqual(["orch-1", "sub-qa"]);
+
+    const orchSession = snapshot.sessions.find((s) => s.id === "orch-1")!;
+    expect(orchSession.turnCount).toBe(1);
+    expect(orchSession.usage?.contextUtilizationPct).toBe(60);
+    expect(orchSession.backgroundWorkCount).toBe(1);
+
+    const qaSession = snapshot.sessions.find((s) => s.id === "sub-qa")!;
+    expect(qaSession.matchedMemberId).toBe("qa");
+    expect(qaSession.pendingPermissionCount).toBe(1);
+
+    expect(snapshot.summary.totalSessions).toBe(2);
+    expect(snapshot.summary.runningSessions).toBe(1);
+    expect(snapshot.summary.attentionSessions).toBe(1);
+    expect(snapshot.summary.subagentSessions).toBe(1);
+    expect(snapshot.summary.totalTokens).toBe(72_000);
+    expect(snapshot.summary.totalCostUsd).toBeCloseTo(0.4, 5);
+  });
+});

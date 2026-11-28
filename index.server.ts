@@ -2,11 +2,13 @@ import path from "node:path";
 import type { PaseoApi } from "@getpaseo/client";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import {
+  dashboardEventsSubscription,
   deleteGlobalTeamRpc,
   deleteWorkspaceOverlayRpc,
   generateGlobalTeamRpc,
   generateWorkspaceOverlayRpc,
   getGlobalTeamRpc,
+  getSessionDashboardRpc,
   getWorkspaceTeamRpc,
   handoffOrchestratorRpc,
   listGlobalTeamsRpc,
@@ -27,6 +29,7 @@ import {
   buildDefaultGlobalTeamFromCatalog,
   fetchProviderCatalog,
 } from "./server/providers";
+import { TeamForgeSessionTracker } from "./server/session-tracker";
 import {
   applySelectedTeamOverlay,
   deleteGlobalTeam,
@@ -70,6 +73,7 @@ export default function contribute(server: PluginServerContext) {
   const appliedWorkspaceIds = new Set<string>();
   const inFlightWorkspaceTeamApplications = new Map<string, Promise<void>>();
   const preferences = server.registerSettings(teamForgeSettings);
+  const sessionTracker = new TeamForgeSessionTracker();
 
   const markWorkspaceInitialTeamApplied = (
     workspaceId: string | null | undefined,
@@ -296,6 +300,7 @@ export default function contribute(server: PluginServerContext) {
     ]);
     markWorkspaceInitialTeamApplied(workspaceId, context.paseo);
     await saveProjectOverlay(workspaceDir, overlay);
+    sessionTracker.notifyRefresh(workspaceId);
     const resolved = await resolveWorkspaceTeam(workspaceDir, undefined, { preferredLanguage });
     return {
       workspaceId,
@@ -313,6 +318,7 @@ export default function contribute(server: PluginServerContext) {
     const workspaceDir = await resolveWorkspaceDirectory(workspaceId, context);
     markWorkspaceInitialTeamApplied(workspaceId, context.paseo);
     const deleted = await deleteProjectOverlay(workspaceDir);
+    sessionTracker.notifyRefresh(workspaceId);
     return { deleted };
   });
 
@@ -372,7 +378,7 @@ export default function contribute(server: PluginServerContext) {
       ]);
       const resolved = await resolveWorkspaceTeam(workspaceDir, undefined, { preferredLanguage });
 
-      return executeOrchestratorHandoff({
+      const result = await executeOrchestratorHandoff({
         paseo: context.paseo,
         workspaceId,
         workspaceDir,
@@ -386,8 +392,46 @@ export default function contribute(server: PluginServerContext) {
         archiveSource,
         preferredLanguage,
       });
+
+      sessionTracker.onHandoffExecuted({
+        workspaceId,
+        sourceAgentId: result.sourceAgentId,
+        newAgentId: result.newAgentId,
+        title: result.title,
+        provider: result.provider,
+        model: result.model,
+        generation: result.generation,
+        teamId: resolved.effectiveTeam?.globalTeamId ?? null,
+        teamName: resolved.effectiveTeam?.globalTeamName ?? null,
+      });
+
+      return result;
     },
   );
+
+  server.handle(
+    getSessionDashboardRpc,
+    async ({ workspaceId, includeClosed, includeBackground }, context) => {
+      await ensureCatalogSeeded(context.paseo);
+      return sessionTracker.buildSnapshot({
+        paseo: context.paseo,
+        workspaceId,
+        includeClosed,
+        includeBackground,
+      });
+    },
+  );
+
+  // Live event stream for the visual Team Forge Session Dashboard.
+  // Must stay synchronous (returning void) so Paseo keeps the subscription open until signal aborts.
+  server.handle(dashboardEventsSubscription, ({ workspaceId }, { push, signal }) => {
+    if (signal.aborted) return;
+    const unsubscribe = sessionTracker.subscribe(workspaceId, (message) => {
+      if (signal.aborted) return;
+      void push(message).catch(() => {});
+    });
+    signal.addEventListener("abort", unsubscribe, { once: true });
+  });
 
   // Materialize a Team Forge template chosen on Paseo's New workspace screen into .paseo/team-forge.json.
   server.addHook("workspace.create.after", async ({ workspace }, { paseo }) => {
@@ -492,6 +536,9 @@ export default function contribute(server: PluginServerContext) {
           createHandoffAgentTool({
             effectiveTeam: resolved.effectiveTeam,
             sourceMetadata: request.metadata,
+            onHandoffComplete: (handoffResult) => {
+              sessionTracker.onHandoffExecuted(handoffResult);
+            },
           }),
         );
       }
@@ -513,6 +560,35 @@ export default function contribute(server: PluginServerContext) {
       console.error("[team-forge] agent.open.before failed:", error);
       return;
     }
+  });
+
+  // Live session telemetry hooks for the Team Forge Session Dashboard
+  server.addHook("agent.create.after", async ({ agent }) => {
+    sessionTracker.onAgentCreated(agent);
+  });
+
+  server.addHook("agent.turn.before", async ({ agent }) => {
+    sessionTracker.onTurnBefore(agent);
+  });
+
+  server.addHook("agent.turn.after", async ({ agent, outcome }) => {
+    sessionTracker.onTurnAfter(agent, outcome);
+  });
+
+  server.addHook("agent.permission.before", async ({ agent, request }) => {
+    sessionTracker.onPermissionBefore(agent, request);
+  });
+
+  server.addHook("agent.permission.after", async ({ agent, requestId, resolution }) => {
+    sessionTracker.onPermissionAfter(agent, requestId, resolution);
+  });
+
+  server.addHook("agent.close.after", async ({ agent }) => {
+    sessionTracker.onAgentClosed(agent);
+  });
+
+  server.addHook("agent.archive.after", async ({ agent }) => {
+    sessionTracker.onAgentArchived(agent);
   });
 
   return () => {};

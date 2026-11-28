@@ -1,5 +1,9 @@
-import { defineRpc } from "@getpaseo/plugin";
+import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
+import {
+  DashboardStreamMessageSchema,
+  SessionDashboardSnapshotSchema,
+} from "./dashboard";
 import {
   EffectiveTeamSchema,
   GlobalTeamSchema,
@@ -198,4 +202,22 @@ export const handoffOrchestratorRpc = defineRpc({
     generation: z.number().int().min(2),
     usedFallbackSummary: z.boolean(),
   }),
+});
+
+export const getSessionDashboardRpc = defineRpc({
+  name: "team-forge.dashboard.snapshot",
+  input: z.object({
+    workspaceId: z.string().min(1).optional(),
+    includeClosed: z.boolean().optional(),
+    includeBackground: z.boolean().optional(),
+  }),
+  output: SessionDashboardSnapshotSchema,
+});
+
+export const dashboardEventsSubscription = defineSubscription({
+  name: "team-forge.dashboard.stream",
+  input: z.object({
+    workspaceId: z.string().min(1).optional(),
+  }),
+  event: DashboardStreamMessageSchema,
 });
