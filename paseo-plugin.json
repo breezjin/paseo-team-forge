@@ -9,7 +9,10 @@
       "description": "定义可复用的全局智能体团队模板，支持按工作区叠加定制、自然语言团队生成与编排器交接。"
     }
   },
-  "media": [],
+  "media": [
+    "assets/global-teams.png",
+    "assets/workspace-panel.png"
+  ],
   "requirements": {
     "paseo": ">=0.17.0"
   }
