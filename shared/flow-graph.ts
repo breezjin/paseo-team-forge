@@ -1,0 +1,297 @@
+import type {
+  DashboardAgentSession,
+  DashboardRosterMember,
+  DashboardWorkspaceSummary,
+  SessionTreeNode,
+} from "./dashboard";
+
+export type FlowNodeStatus = "running" | "attention" | "idle" | "standby";
+
+export interface FlowRootNode {
+  id: string;
+  sessionId: string | null;
+  title: string;
+  subtitle: string | null;
+  provider: string | null;
+  model: string | null;
+  status: FlowNodeStatus;
+  delegating: boolean;
+  generation: number;
+  runningCount: number;
+  attentionCount: number;
+}
+
+export interface FlowBranchNode {
+  id: string;
+  sessionId: string | null;
+  title: string;
+  taskTitle: string | null;
+  provider: string | null;
+  model: string | null;
+  status: FlowNodeStatus;
+  source: "global" | "override" | "local" | "subagent" | "handoff";
+  runningCount: number;
+  activeCount: number;
+  generation: number;
+  pendingPermissions: number;
+}
+
+export interface WorkspaceFlowModel {
+  root: FlowRootNode;
+  branches: FlowBranchNode[];
+  hasActiveFlow: boolean;
+}
+
+/**
+ * Safely applies alpha transparency to hex (#RGB, #RRGGBB, #RRGGBBAA) or rgb/rgba color strings.
+ */
+export function withAlpha(color: string, alpha: number): string {
+  const clamped = Math.max(0, Math.min(1, alpha));
+  const trimmed = color.trim();
+
+  if (trimmed.startsWith("#")) {
+    const hex = trimmed.slice(1);
+    if (hex.length === 3) {
+      const r = Number.parseInt(hex[0] + hex[0], 16);
+      const g = Number.parseInt(hex[1] + hex[1], 16);
+      const b = Number.parseInt(hex[2] + hex[2], 16);
+      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+        return `rgba(${r}, ${g}, ${b}, ${clamped})`;
+      }
+    } else if (hex.length === 6 || hex.length === 8) {
+      const r = Number.parseInt(hex.slice(0, 2), 16);
+      const g = Number.parseInt(hex.slice(2, 4), 16);
+      const b = Number.parseInt(hex.slice(4, 6), 16);
+      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+        return `rgba(${r}, ${g}, ${b}, ${clamped})`;
+      }
+    }
+  }
+
+  const rgbMatch = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(trimmed);
+  if (rgbMatch) {
+    return `rgba(${rgbMatch[1]}, ${rgbMatch[2]}, ${rgbMatch[3]}, ${clamped})`;
+  }
+
+  return trimmed;
+}
+
+export function classifyFlowSessionStatus(session: {
+  status: string;
+  requiresAttention?: boolean;
+  pendingPermissionCount?: number;
+}): FlowNodeStatus {
+  if (session.status === "running" || session.status === "initializing") {
+    return "running";
+  }
+  if (
+    session.status === "error" ||
+    session.requiresAttention ||
+    (session.pendingPermissionCount ?? 0) > 0
+  ) {
+    return "attention";
+  }
+  if (session.status === "closed") {
+    return "standby";
+  }
+  return "idle";
+}
+
+function statusPriority(status: FlowNodeStatus): number {
+  switch (status) {
+    case "running":
+      return 4;
+    case "attention":
+      return 3;
+    case "idle":
+      return 2;
+    case "standby":
+      return 1;
+  }
+}
+
+function pickBestSession(sessions: DashboardAgentSession[]): DashboardAgentSession | null {
+  if (sessions.length === 0) return null;
+  const sorted = [...sessions].sort((a, b) => {
+    const statusDiff =
+      statusPriority(classifyFlowSessionStatus(b)) -
+      statusPriority(classifyFlowSessionStatus(a));
+    if (statusDiff !== 0) return statusDiff;
+    const genDiff = b.handoffGeneration - a.handoffGeneration;
+    if (genDiff !== 0) return genDiff;
+    const aTime = Date.parse(a.lastActivityAt ?? a.updatedAt ?? a.createdAt ?? "") || 0;
+    const bTime = Date.parse(b.lastActivityAt ?? b.updatedAt ?? b.createdAt ?? "") || 0;
+    return bTime - aTime;
+  });
+  return sorted[0] ?? null;
+}
+
+function flattenTreeChildren(nodes: SessionTreeNode[]): DashboardAgentSession[] {
+  const out: DashboardAgentSession[] = [];
+  const visit = (list: SessionTreeNode[]) => {
+    for (const n of list) {
+      out.push(n.session);
+      if (n.children.length > 0) {
+        visit(n.children);
+      }
+    }
+  };
+  visit(nodes);
+  return out;
+}
+
+/**
+ * Pure builder converting workspace roster + live session trees into an Orchestrator -> Specialists flow model.
+ */
+export function buildWorkspaceFlowModel(options: {
+  workspace: DashboardWorkspaceSummary | null;
+  sessions: DashboardAgentSession[];
+  trees: SessionTreeNode[];
+  orchestratorLabel: string;
+}): WorkspaceFlowModel {
+  const { workspace, sessions, trees, orchestratorLabel } = options;
+
+  const allTreeSessions = trees.length > 0 ? flattenTreeChildren(trees) : sessions;
+
+  // Orchestrator candidates include both top-level roots and handoff continuation generations
+  const orchestratorCandidates = allTreeSessions.filter(
+    (s) => !s.parentAgentId && !s.matchedMemberId,
+  );
+  const fallbackRoots =
+    orchestratorCandidates.length > 0
+      ? orchestratorCandidates
+      : allTreeSessions.filter((s) => !s.parentAgentId);
+  const rootSession = pickBestSession(fallbackRoots);
+
+  const rootSessionId = rootSession?.id ?? null;
+
+  const branchSessions = allTreeSessions.filter((s) => s.id !== rootSessionId);
+
+  const usedSessionIds = new Set<string>();
+  const branches: FlowBranchNode[] = [];
+
+  // 1. Configured Team Forge roster members
+  const roster: DashboardRosterMember[] = workspace?.roster ?? [];
+  for (const member of roster) {
+    const matchedSessions = branchSessions.filter(
+      (s) => s.matchedMemberId === member.id,
+    );
+    const best = pickBestSession(matchedSessions);
+    if (best) {
+      usedSessionIds.add(best.id);
+    }
+
+    let status: FlowNodeStatus = "standby";
+    if (best) {
+      status = classifyFlowSessionStatus(best);
+    } else if (member.runningSessionCount > 0) {
+      status = "running";
+    } else if (member.activeSessionCount > 0) {
+      status = "idle";
+    }
+
+    const runningCount = Math.max(
+      member.runningSessionCount,
+      matchedSessions.filter(
+        (s) => s.status === "running" || s.status === "initializing",
+      ).length,
+    );
+
+    const taskTitle =
+      best &&
+      best.title.trim().length > 0 &&
+      best.title.trim().toLowerCase() !== member.role.trim().toLowerCase()
+        ? best.title.trim()
+        : null;
+
+    branches.push({
+      id: `member:${member.id}`,
+      sessionId: best?.id ?? null,
+      title: member.role,
+      taskTitle,
+      provider: best?.provider ?? member.provider,
+      model: best?.model ?? member.model,
+      status,
+      source: member.source,
+      runningCount,
+      activeCount: Math.max(member.activeSessionCount, matchedSessions.length),
+      generation: best?.handoffGeneration ?? 1,
+      pendingPermissions: best?.pendingPermissionCount ?? 0,
+    });
+  }
+
+  // 2. Remaining delegated subagents or handoff continuations not mapped to a static roster slot
+  const unmatchedSessions = branchSessions
+    .filter((s) => !usedSessionIds.has(s.id))
+    .sort((a, b) => {
+      const statusDiff =
+        statusPriority(classifyFlowSessionStatus(b)) -
+        statusPriority(classifyFlowSessionStatus(a));
+      if (statusDiff !== 0) return statusDiff;
+      return (
+        (Date.parse(b.lastActivityAt ?? b.updatedAt ?? "") || 0) -
+        (Date.parse(a.lastActivityAt ?? a.updatedAt ?? "") || 0)
+      );
+    });
+
+  for (const session of unmatchedSessions) {
+    const isHandoff = Boolean(session.handoffFromAgentId) || session.handoffGeneration > 1;
+    branches.push({
+      id: `session:${session.id}`,
+      sessionId: session.id,
+      title: session.matchedMemberRole ?? session.title,
+      taskTitle:
+        session.matchedMemberRole && session.title !== session.matchedMemberRole
+          ? session.title
+          : null,
+      provider: session.provider,
+      model: session.model,
+      status: classifyFlowSessionStatus(session),
+      source: isHandoff ? "handoff" : "subagent",
+      runningCount:
+        session.status === "running" || session.status === "initializing" ? 1 : 0,
+      activeCount: session.status === "closed" ? 0 : 1,
+      generation: session.handoffGeneration,
+      pendingPermissions: session.pendingPermissionCount,
+    });
+  }
+
+  const runningBranches = branches.filter((b) => b.status === "running").length;
+  const attentionBranches = branches.filter((b) => b.status === "attention").length;
+  const rootStatus: FlowNodeStatus = rootSession
+    ? classifyFlowSessionStatus(rootSession)
+    : runningBranches > 0
+      ? "running"
+      : workspace?.totalSessionCount && workspace.totalSessionCount > 0
+        ? "idle"
+        : "standby";
+
+  const root: FlowRootNode = {
+    id: rootSessionId ?? `orchestrator:${workspace?.workspaceId ?? "default"}`,
+    sessionId: rootSessionId,
+    title: orchestratorLabel,
+    subtitle:
+      rootSession && rootSession.title.trim().length > 0
+        ? rootSession.title.trim()
+        : workspace?.teamName ?? null,
+    provider: rootSession?.provider ?? workspace?.orchestratorProvider ?? null,
+    model: rootSession?.model ?? workspace?.orchestratorModel ?? null,
+    status: rootStatus,
+    delegating: runningBranches > 0,
+    generation: rootSession?.handoffGeneration ?? 1,
+    runningCount: (rootStatus === "running" ? 1 : 0) + runningBranches,
+    attentionCount: (rootStatus === "attention" ? 1 : 0) + attentionBranches,
+  };
+
+  const hasActiveFlow =
+    root.status === "running" ||
+    root.status === "attention" ||
+    runningBranches > 0 ||
+    attentionBranches > 0;
+
+  return {
+    root,
+    branches,
+    hasActiveFlow,
+  };
+}

@@ -17,7 +17,6 @@ import {
   type DashboardAgentSession,
   type DashboardEvent,
   type DashboardEventKind,
-  type DashboardRosterMember,
   type DashboardStreamMessage,
   type DashboardWorkspaceSummary,
   type SessionTreeNode,
@@ -27,6 +26,7 @@ import {
   getSessionDashboardRpc,
 } from "../shared/rpc";
 import { useTeamForgeI18n } from "./i18n";
+import { PulsingDot, TeamFlowGraph } from "./TeamFlowGraph";
 import { ActionButton, ErrorBanner, SectionCard, SourceBadge } from "./ui-parts";
 
 type DashboardFilter = "all" | "running" | "attention" | "teamForge";
@@ -147,6 +147,10 @@ function SessionNodeCard({
     theme,
   );
   const isRunning = session.status === "running" || session.status === "initializing";
+  const isAttention =
+    session.status === "error" ||
+    session.requiresAttention ||
+    session.pendingPermissionCount > 0;
   const isHandoffNode = relation === "handoff" || session.handoffGeneration > 1;
   const isSubagentNode =
     relation === "subagent" || (Boolean(session.parentAgentId) && !session.handoffFromAgentId);
@@ -249,13 +253,11 @@ function SessionNodeCard({
                 flexShrink: 1,
               }}
             >
-              <View
-                style={{
-                  width: 9,
-                  height: 9,
-                  borderRadius: 5,
-                  backgroundColor: statusColor,
-                }}
+              <PulsingDot
+                color={statusColor}
+                size={9}
+                active={isRunning || isAttention}
+                ripple={isRunning}
               />
               <Text
                 numberOfLines={1}
@@ -849,146 +851,17 @@ export function SessionDashboardView({
         ? t("dashboard.streamConnecting")
         : t("dashboard.streamOffline");
 
-  const renderRosterStrip = (roster: DashboardRosterMember[]) => {
-    if (roster.length === 0) return null;
-
-    return (
-      <View style={{ gap: 8 }}>
-        <Text
-          style={{
-            color: theme.colors.foregroundMuted,
-            fontSize: 11,
-            fontWeight: "700",
-            textTransform: "uppercase",
-            letterSpacing: 0.4,
-          }}
-        >
-          {t("dashboard.rosterActivityTitle")}
-        </Text>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-          {roster.map((member) => {
-            const isRunning = member.runningSessionCount > 0;
-            const isActive = member.activeSessionCount > 0;
-            const dotColor = isRunning
-              ? theme.colors.accent
-              : isActive
-                ? theme.colors.statusSuccess
-                : theme.colors.foregroundMuted;
-
-            return (
-              <View
-                key={member.id}
-                style={{
-                  backgroundColor: isRunning ? theme.colors.surface2 : theme.colors.surface0,
-                  borderWidth: 1,
-                  borderColor: isRunning
-                    ? theme.colors.accent
-                    : isActive
-                      ? theme.colors.statusSuccess
-                      : theme.colors.border,
-                  borderRadius: 8,
-                  paddingHorizontal: 10,
-                  paddingVertical: 8,
-                  minWidth: compact ? "47%" : 175,
-                  flexGrow: compact ? 1 : 0,
-                  gap: 4,
-                }}
-              >
-                <View
-                  style={{
-                    flexDirection: "row",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 6,
-                  }}
-                >
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1 }}>
-                    <View
-                      style={{
-                        width: 8,
-                        height: 8,
-                        borderRadius: 4,
-                        backgroundColor: dotColor,
-                      }}
-                    />
-                    <Text
-                      numberOfLines={1}
-                      style={{
-                        color: theme.colors.foreground,
-                        fontSize: 12,
-                        fontWeight: "700",
-                        flexShrink: 1,
-                      }}
-                    >
-                      {member.role}
-                    </Text>
-                  </View>
-                  <SourceBadge
-                    label={
-                      member.source === "global"
-                        ? t("workspace.badgeGlobal")
-                        : member.source === "override"
-                          ? t("workspace.badgeOverride")
-                          : t("workspace.badgeLocal")
-                    }
-                    variant={member.source}
-                    theme={theme}
-                  />
-                </View>
-
-                <View
-                  style={{
-                    flexDirection: "row",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 8,
-                  }}
-                >
-                  <Text
-                    numberOfLines={1}
-                    style={{
-                      color: theme.colors.foregroundMuted,
-                      fontSize: 11,
-                      flexShrink: 1,
-                    }}
-                  >
-                    {member.provider}/{member.model}
-                  </Text>
-                  <Text
-                    style={{
-                      color: dotColor,
-                      fontSize: 11,
-                      fontWeight: "600",
-                    }}
-                  >
-                    {isRunning
-                      ? t("dashboard.rosterRunning", { count: member.runningSessionCount })
-                      : isActive
-                        ? t("dashboard.rosterActive", { count: member.activeSessionCount })
-                        : t("dashboard.rosterStandby")}
-                  </Text>
-                </View>
-              </View>
-            );
-          })}
-        </View>
-      </View>
-    );
-  };
-
   const renderActivityFeed = () => (
     <SectionCard
       title={t("dashboard.activityFeedTitle")}
       subtitle={t("dashboard.activityFeedSubtitle")}
       trailing={
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-          <View
-            style={{
-              width: 7,
-              height: 7,
-              borderRadius: 4,
-              backgroundColor: streamColor,
-            }}
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <PulsingDot
+            color={streamColor}
+            size={7}
+            active={streamState.status === "live"}
+            ripple
           />
           <Text style={{ color: streamColor, fontSize: 11, fontWeight: "700" }}>
             {streamLabel}
@@ -1157,13 +1030,11 @@ export function SessionDashboardView({
               paddingVertical: 4,
             }}
           >
-            <View
-              style={{
-                width: 7,
-                height: 7,
-                borderRadius: 4,
-                backgroundColor: streamColor,
-              }}
+            <PulsingDot
+              color={streamColor}
+              size={7}
+              active={streamState.status === "live"}
+              ripple
             />
             <Text style={{ color: streamColor, fontSize: 11, fontWeight: "700" }}>
               {streamLabel}
@@ -1312,7 +1183,12 @@ export function SessionDashboardView({
             <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "600" }}>
               {t("dashboard.kpiRunning")}
             </Text>
-            <Icon name="Activity" size={14} color={theme.colors.accent} />
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              {liveSummary.runningSessions > 0 ? (
+                <PulsingDot color={theme.colors.accent} size={7} active ripple />
+              ) : null}
+              <Icon name="Activity" size={14} color={theme.colors.accent} />
+            </View>
           </View>
           <Text style={{ color: theme.colors.foreground, fontSize: 24, fontWeight: "800" }}>
             {liveSummary.runningSessions}
@@ -1617,8 +1493,15 @@ export function SessionDashboardView({
                     </Text>
                   ) : null}
 
-                  {/* Team Specialist Roster Activity Matrix */}
-                  {ws && ws.roster.length > 0 ? renderRosterStrip(ws.roster) : null}
+                  {/* Live Animated Orchestrator <-> Specialist Flow Graph */}
+                  <TeamFlowGraph
+                    workspace={ws}
+                    sessions={group.sessions}
+                    trees={group.trees}
+                    theme={theme}
+                    compact={compact}
+                    onOpenAgent={onOpenAgent}
+                  />
 
                   {/* Session Topology Tree */}
                   <View style={{ gap: 8 }}>

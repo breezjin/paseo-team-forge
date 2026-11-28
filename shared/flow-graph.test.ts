@@ -1,0 +1,260 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildSessionTrees,
+  type DashboardAgentSession,
+  type DashboardWorkspaceSummary,
+} from "./dashboard";
+import {
+  buildWorkspaceFlowModel,
+  classifyFlowSessionStatus,
+  withAlpha,
+} from "./flow-graph";
+
+function makeSession(
+  overrides: Partial<DashboardAgentSession> = {},
+): DashboardAgentSession {
+  return {
+    id: overrides.id ?? "agent-1",
+    workspaceId: overrides.workspaceId ?? "ws-1",
+    workspaceName: overrides.workspaceName ?? "My Workspace",
+    title: overrides.title ?? "Orchestrator Session",
+    provider: overrides.provider ?? "claude",
+    model: overrides.model ?? "claude-sonnet-4-6",
+    status: overrides.status ?? "idle",
+    background: overrides.background ?? false,
+    backgroundWorkCount: overrides.backgroundWorkCount ?? 0,
+    parentAgentId: overrides.parentAgentId ?? null,
+    createdAt: overrides.createdAt ?? "2026-04-01T10:00:00.000Z",
+    updatedAt: overrides.updatedAt ?? "2026-04-01T10:05:00.000Z",
+    lastActivityAt: overrides.lastActivityAt ?? "2026-04-01T10:05:00.000Z",
+    requiresAttention: overrides.requiresAttention ?? false,
+    attentionReason: overrides.attentionReason ?? null,
+    pendingPermissionCount: overrides.pendingPermissionCount ?? 0,
+    lastError: overrides.lastError ?? null,
+    teamId: overrides.teamId ?? "team-1",
+    teamName: overrides.teamName ?? "Core Eng",
+    memberCount: overrides.memberCount ?? 2,
+    matchedMemberId: overrides.matchedMemberId ?? null,
+    matchedMemberRole: overrides.matchedMemberRole ?? null,
+    handoffEnabled: overrides.handoffEnabled ?? true,
+    handoffGeneration: overrides.handoffGeneration ?? 1,
+    handoffFromAgentId: overrides.handoffFromAgentId ?? null,
+    turnCount: overrides.turnCount ?? 1,
+    activeTurnStartedAt: overrides.activeTurnStartedAt ?? null,
+    lastTurnDurationMs: overrides.lastTurnDurationMs ?? null,
+    lastTurnOutcome: overrides.lastTurnOutcome ?? null,
+    usage: overrides.usage ?? null,
+  };
+}
+
+function makeWorkspace(
+  overrides: Partial<DashboardWorkspaceSummary> = {},
+): DashboardWorkspaceSummary {
+  return {
+    workspaceId: overrides.workspaceId ?? "ws-1",
+    name: overrides.name ?? "My Workspace",
+    directory: overrides.directory ?? "/repo",
+    branch: overrides.branch ?? "main",
+    projectName: overrides.projectName ?? "demo",
+    teamId: overrides.teamId ?? "team-1",
+    teamName: overrides.teamName ?? "Core Eng",
+    inheritanceChain: overrides.inheritanceChain ?? ["Core Eng"],
+    orchestratorProvider: overrides.orchestratorProvider ?? "claude",
+    orchestratorModel: overrides.orchestratorModel ?? "claude-opus-4-6",
+    handoffEnabled: overrides.handoffEnabled ?? true,
+    roster: overrides.roster ?? [
+      {
+        id: "qa",
+        role: "QA",
+        provider: "gemini",
+        model: "gemini-2.5-pro",
+        source: "global",
+        activeSessionCount: 0,
+        runningSessionCount: 0,
+        totalSessionCount: 0,
+      },
+      {
+        id: "frontend",
+        role: "Frontend Dev",
+        provider: "claude",
+        model: "claude-sonnet-4-6",
+        source: "override",
+        activeSessionCount: 0,
+        runningSessionCount: 0,
+        totalSessionCount: 0,
+      },
+    ],
+    runningCount: overrides.runningCount ?? 0,
+    attentionCount: overrides.attentionCount ?? 0,
+    totalSessionCount: overrides.totalSessionCount ?? 0,
+  };
+}
+
+describe("withAlpha", () => {
+  it("converts 6-digit and 3-digit hex colors to rgba", () => {
+    expect(withAlpha("#ff8800", 0.5)).toBe("rgba(255, 136, 0, 0.5)");
+    expect(withAlpha("#0f8", 0.25)).toBe("rgba(0, 255, 136, 0.25)");
+    expect(withAlpha("#112233ff", 0.4)).toBe("rgba(17, 34, 51, 0.4)");
+  });
+
+  it("converts rgb/rgba strings and clamps out-of-range alpha", () => {
+    expect(withAlpha("rgb(10, 20, 30)", 1.5)).toBe("rgba(10, 20, 30, 1)");
+    expect(withAlpha("rgba(10, 20, 30, 0.9)", -0.2)).toBe("rgba(10, 20, 30, 0)");
+  });
+});
+
+describe("classifyFlowSessionStatus", () => {
+  it("maps Paseo statuses into flow states cleanly", () => {
+    expect(classifyFlowSessionStatus({ status: "running" })).toBe("running");
+    expect(classifyFlowSessionStatus({ status: "initializing" })).toBe("running");
+    expect(classifyFlowSessionStatus({ status: "error" })).toBe("attention");
+    expect(
+      classifyFlowSessionStatus({ status: "idle", requiresAttention: true }),
+    ).toBe("attention");
+    expect(
+      classifyFlowSessionStatus({ status: "idle", pendingPermissionCount: 1 }),
+    ).toBe("attention");
+    expect(classifyFlowSessionStatus({ status: "idle" })).toBe("idle");
+    expect(classifyFlowSessionStatus({ status: "closed" })).toBe("standby");
+  });
+});
+
+describe("buildWorkspaceFlowModel", () => {
+  it("builds a standby topology from configured roster when no sessions exist", () => {
+    const workspace = makeWorkspace();
+    const model = buildWorkspaceFlowModel({
+      workspace,
+      sessions: [],
+      trees: [],
+      orchestratorLabel: "Orchestrator",
+    });
+
+    expect(model.root.title).toBe("Orchestrator");
+    expect(model.root.status).toBe("standby");
+    expect(model.root.sessionId).toBeNull();
+    expect(model.root.provider).toBe("claude");
+    expect(model.root.model).toBe("claude-opus-4-6");
+    expect(model.branches).toHaveLength(2);
+    expect(model.branches.every((b) => b.status === "standby")).toBe(true);
+    expect(model.hasActiveFlow).toBe(false);
+  });
+
+  it("maps active orchestrator delegating to a running specialist and standby peers", () => {
+    const workspace = makeWorkspace({
+      runningCount: 1,
+      totalSessionCount: 2,
+      roster: [
+        {
+          id: "qa",
+          role: "QA",
+          provider: "gemini",
+          model: "gemini-2.5-pro",
+          source: "global",
+          activeSessionCount: 1,
+          runningSessionCount: 1,
+          totalSessionCount: 1,
+        },
+        {
+          id: "frontend",
+          role: "Frontend Dev",
+          provider: "claude",
+          model: "claude-sonnet-4-6",
+          source: "override",
+          activeSessionCount: 0,
+          runningSessionCount: 0,
+          totalSessionCount: 0,
+        },
+      ],
+    });
+
+    const sessions = [
+      makeSession({
+        id: "orch-1",
+        title: "Release Coordination",
+        status: "idle",
+      }),
+      makeSession({
+        id: "sub-qa",
+        parentAgentId: "orch-1",
+        title: "QA: Verify checkout flow",
+        provider: "gemini",
+        model: "gemini-2.5-pro",
+        status: "running",
+        matchedMemberId: "qa",
+        matchedMemberRole: "QA",
+      }),
+    ];
+
+    const trees = buildSessionTrees(sessions);
+    const model = buildWorkspaceFlowModel({
+      workspace,
+      sessions,
+      trees,
+      orchestratorLabel: "Orchestrator",
+    });
+
+    expect(model.root.sessionId).toBe("orch-1");
+    expect(model.root.status).toBe("idle");
+    expect(model.root.delegating).toBe(true);
+    expect(model.root.runningCount).toBe(1);
+    expect(model.hasActiveFlow).toBe(true);
+
+    expect(model.branches[0]).toMatchObject({
+      id: "member:qa",
+      sessionId: "sub-qa",
+      title: "QA",
+      taskTitle: "QA: Verify checkout flow",
+      status: "running",
+      runningCount: 1,
+    });
+    expect(model.branches[1]).toMatchObject({
+      id: "member:frontend",
+      sessionId: null,
+      status: "standby",
+    });
+  });
+
+  it("appends unmatched subagents and handoff continuations cleanly", () => {
+    const workspace = makeWorkspace({ roster: [] });
+    const sessions = [
+      makeSession({ id: "orch-1", title: "Root Gen 1", status: "idle" }),
+      makeSession({
+        id: "orch-2",
+        title: "Root Gen 2",
+        handoffFromAgentId: "orch-1",
+        handoffGeneration: 2,
+        status: "running",
+      }),
+      makeSession({
+        id: "sub-adhoc",
+        parentAgentId: "orch-2",
+        title: "Security Audit",
+        status: "idle",
+        requiresAttention: true,
+        pendingPermissionCount: 1,
+      }),
+    ];
+
+    const trees = buildSessionTrees(sessions);
+    const model = buildWorkspaceFlowModel({
+      workspace,
+      sessions,
+      trees,
+      orchestratorLabel: "Orchestrator",
+    });
+
+    expect(model.root.sessionId).toBe("orch-2");
+    expect(model.root.status).toBe("running");
+    expect(model.root.generation).toBe(2);
+    expect(model.root.attentionCount).toBe(1);
+    expect(model.hasActiveFlow).toBe(true);
+
+    const auditBranch = model.branches.find((b) => b.sessionId === "sub-adhoc");
+    expect(auditBranch).toMatchObject({
+      title: "Security Audit",
+      status: "attention",
+      source: "subagent",
+      pendingPermissions: 1,
+    });
+  });
+});
