@@ -1,6 +1,7 @@
 {
   "id": "team-forge",
   "name": "Team Forge",
+  "icon": "assets/icon.png",
   "description": "Define reusable global agent team templates with per-workspace overlays, prompt-based team generation, and orchestrator handoff.",
   "translations": {
     "zh-CN": {
