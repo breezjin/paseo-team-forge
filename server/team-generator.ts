@@ -1,0 +1,839 @@
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import type { PaseoApi } from "@getpaseo/client";
+import { resolveGlobalTeam, wouldCreateInheritanceCycle } from "../shared/inheritance";
+import {
+  GlobalTeamSchema,
+  ProjectOverlaySchema,
+  type GlobalTeam,
+  type MemberOverride,
+  type ProjectOverlay,
+  type TeamMember,
+} from "../shared/schema";
+import { LOCALE_BY_CODE, type SupportedLocale } from "../shared/settings";
+import {
+  formatCatalogForPrompt,
+  resolveValidSelection,
+  type ProviderCatalog,
+} from "./providers";
+
+const GENERATION_TIMEOUT_MS = 90_000;
+const WORKSPACE_SNIPPET_FILES = [
+  "AGENTS.md",
+  "README.md",
+  "package.json",
+  "pyproject.toml",
+  "Cargo.toml",
+  "go.mod",
+];
+const MAX_SNIPPET_CHARS = 2_400;
+
+export function slugifyId(input: string, fallback: string): string {
+  const cleaned = input
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64);
+
+  if (cleaned.length > 0 && /^[a-z0-9]/.test(cleaned)) {
+    return cleaned;
+  }
+  if (cleaned.length > 0) {
+    return `t-${cleaned}`.slice(0, 64);
+  }
+  return fallback;
+}
+
+export function extractJsonFromText(raw: string): unknown {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new Error("Model returned an empty response.");
+  }
+
+  // 1. Direct JSON parse
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    // Continue to fenced / brace extraction
+  }
+
+  // 2. Fenced code block ```json ... ``` or ``` ... ```
+  const fenceRegex = /```(?:json)?\s*([\s\S]*?)```/gi;
+  for (const match of trimmed.matchAll(fenceRegex)) {
+    const candidate = match[1]?.trim();
+    if (!candidate) continue;
+    try {
+      return JSON.parse(candidate);
+    } catch {
+      // Try next block
+    }
+  }
+
+  // 3. Balanced top-level JSON object scan
+  const start = trimmed.indexOf("{");
+  const end = trimmed.lastIndexOf("}");
+  if (start !== -1 && end > start) {
+    const candidate = trimmed.slice(start, end + 1);
+    try {
+      return JSON.parse(candidate);
+    } catch {
+      // Fall through
+    }
+  }
+
+  throw new Error("Could not extract a valid JSON object from the model response.");
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function asNonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+function asStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is string => typeof item === "string")
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+}
+
+function makeUniqueMemberId(baseId: string, usedIds: Set<string>, index: number): string {
+  let candidate = slugifyId(baseId, `member-${index + 1}`);
+  if (!usedIds.has(candidate)) {
+    usedIds.add(candidate);
+    return candidate;
+  }
+  let suffix = 2;
+  while (usedIds.has(`${candidate}-${suffix}`)) {
+    suffix += 1;
+  }
+  const unique = `${candidate}-${suffix}`.slice(0, 64);
+  usedIds.add(unique);
+  return unique;
+}
+
+function sanitizeMemberList(
+  rawMembers: unknown,
+  catalog: ProviderCatalog,
+  reservedIds: Set<string> = new Set(),
+): TeamMember[] {
+  if (!Array.isArray(rawMembers)) return [];
+  const usedIds = new Set(reservedIds);
+  const members: TeamMember[] = [];
+
+  for (let i = 0; i < rawMembers.length; i += 1) {
+    const rec = asRecord(rawMembers[i]);
+    if (!rec) continue;
+
+    const role = asNonEmptyString(rec.role) ?? asNonEmptyString(rec.name) ?? `Specialist ${i + 1}`;
+    const idSeed = asNonEmptyString(rec.id) ?? role;
+    const id = makeUniqueMemberId(idSeed, usedIds, i);
+
+    const selection =
+      resolveValidSelection(
+        catalog,
+        asNonEmptyString(rec.provider),
+        asNonEmptyString(rec.model),
+      ) ?? { provider: "claude", model: "claude-sonnet-4-6" };
+
+    const prompt = typeof rec.prompt === "string" ? rec.prompt.trim() : "";
+
+    members.push({
+      id,
+      role,
+      provider: selection.provider,
+      model: selection.model,
+      prompt,
+    });
+  }
+
+  return members;
+}
+
+function resolveTeamsForGeneration(globalTeams: GlobalTeam[]): GlobalTeam[] {
+  return globalTeams.map((team) => {
+    try {
+      return resolveGlobalTeam(team.id, globalTeams).team;
+    } catch {
+      return team;
+    }
+  });
+}
+
+function sanitizeOverridesForBase(
+  rawOverrides: Record<string, unknown> | null,
+  baseTeam: GlobalTeam | undefined,
+  excludeSet: Set<string>,
+  catalog: ProviderCatalog,
+): Record<string, MemberOverride> {
+  const overrideMembers: Record<string, MemberOverride> = {};
+  if (!rawOverrides) return overrideMembers;
+  const baseMemberIds = new Set((baseTeam?.members ?? []).map((m) => m.id));
+
+  for (const [memberId, value] of Object.entries(rawOverrides)) {
+    if (excludeSet.has(memberId)) continue;
+    if (baseTeam && !baseMemberIds.has(memberId)) continue;
+    const rec = asRecord(value);
+    if (!rec) continue;
+
+    const cleaned: MemberOverride = {};
+    const role = asNonEmptyString(rec.role);
+    if (role) cleaned.role = role;
+
+    const reqProvider = asNonEmptyString(rec.provider);
+    const reqModel = asNonEmptyString(rec.model);
+    if (reqProvider || reqModel) {
+      const baseMember = baseTeam?.members.find((m) => m.id === memberId);
+      const sel = resolveValidSelection(
+        catalog,
+        reqProvider ?? baseMember?.provider,
+        reqModel ?? baseMember?.model,
+      );
+      if (sel) {
+        if (reqProvider || (baseMember && sel.provider !== baseMember.provider)) {
+          cleaned.provider = sel.provider;
+        }
+        if (reqModel || (baseMember && sel.model !== baseMember.model)) {
+          cleaned.model = sel.model;
+        }
+      }
+    }
+
+    const replacePrompt = asNonEmptyString(rec.replacePrompt);
+    const appendPrompt = asNonEmptyString(rec.appendPrompt);
+    if (replacePrompt) cleaned.replacePrompt = replacePrompt;
+    if (appendPrompt) cleaned.appendPrompt = appendPrompt;
+
+    if (Object.keys(cleaned).length > 0) {
+      overrideMembers[memberId] = cleaned;
+    }
+  }
+
+  return overrideMembers;
+}
+
+export function sanitizeGeneratedGlobalTeam(
+  raw: unknown,
+  catalog: ProviderCatalog,
+  options?: {
+    fallbackId?: string;
+    keepExistingId?: string;
+    existingTeams?: GlobalTeam[];
+  },
+): { team: GlobalTeam; summary: string } {
+  const root = asRecord(raw);
+  if (!root) {
+    throw new Error("Generated payload is not a JSON object.");
+  }
+
+  const teamPayload = asRecord(root.team) ?? root;
+  const summary =
+    asNonEmptyString(root.summary) ?? "Generated global team configuration from prompt.";
+
+  const name = asNonEmptyString(teamPayload.name) ?? "Custom Team";
+  const id =
+    options?.keepExistingId ??
+    slugifyId(
+      asNonEmptyString(teamPayload.id) ?? name,
+      options?.fallbackId ?? "custom-team",
+    );
+  const description = asNonEmptyString(teamPayload.description);
+
+  const existingTeams = options?.existingTeams ?? [];
+  const requestedExtends = asNonEmptyString(teamPayload.extends);
+  const parentExists =
+    requestedExtends !== undefined &&
+    existingTeams.some((t) => t.id === requestedExtends) &&
+    !wouldCreateInheritanceCycle(existingTeams, id, requestedExtends);
+  const resolvedExtends = parentExists ? requestedExtends : undefined;
+
+  let resolvedParent: GlobalTeam | undefined;
+  if (resolvedExtends) {
+    try {
+      resolvedParent = resolveGlobalTeam(resolvedExtends, existingTeams).team;
+    } catch {
+      resolvedParent = existingTeams.find((t) => t.id === resolvedExtends);
+    }
+  }
+
+  const rawOrch = asRecord(teamPayload.orchestrator) ?? {};
+  const orchSel =
+    resolveValidSelection(
+      catalog,
+      asNonEmptyString(rawOrch.provider) ?? resolvedParent?.orchestrator.provider,
+      asNonEmptyString(rawOrch.model) ?? resolvedParent?.orchestrator.model,
+    ) ?? { provider: "claude", model: "claude-sonnet-4-6" };
+
+  const basePrompt =
+    typeof rawOrch.basePrompt === "string" && rawOrch.basePrompt.trim().length > 0
+      ? rawOrch.basePrompt.trim()
+      : resolvedParent?.orchestrator.basePrompt ??
+        "Coordinate the specialist roster below, delegate clearly by role, and verify changes before completion.";
+
+  let excludeMembers: string[] = [];
+  let overrideMembers: Record<string, MemberOverride> = {};
+
+  if (resolvedParent) {
+    const parentMemberIds = new Set(resolvedParent.members.map((m) => m.id));
+    excludeMembers = Array.from(
+      new Set(
+        asStringArray(teamPayload.excludeMembers).filter((memberId) =>
+          parentMemberIds.has(memberId),
+        ),
+      ),
+    );
+    const excludeSet = new Set(excludeMembers);
+    overrideMembers = sanitizeOverridesForBase(
+      asRecord(teamPayload.overrideMembers),
+      resolvedParent,
+      excludeSet,
+      catalog,
+    );
+  }
+
+  const members = sanitizeMemberList(teamPayload.members, catalog);
+
+  const candidate: GlobalTeam = {
+    id,
+    name,
+    ...(description ? { description } : {}),
+    ...(resolvedExtends ? { extends: resolvedExtends } : {}),
+    orchestrator: {
+      provider: orchSel.provider,
+      model: orchSel.model,
+      basePrompt,
+    },
+    members,
+    ...(excludeMembers.length > 0 ? { excludeMembers } : {}),
+    ...(Object.keys(overrideMembers).length > 0 ? { overrideMembers } : {}),
+  };
+
+  return {
+    team: GlobalTeamSchema.parse(candidate),
+    summary,
+  };
+}
+
+export function sanitizeGeneratedOverlay(
+  raw: unknown,
+  catalog: ProviderCatalog,
+  options: {
+    globalTeams: GlobalTeam[];
+    fallbackExtends: string;
+  },
+): { overlay: ProjectOverlay; summary: string } {
+  const root = asRecord(raw);
+  if (!root) {
+    throw new Error("Generated overlay payload is not a JSON object.");
+  }
+
+  const overlayPayload = asRecord(root.overlay) ?? root;
+  const summary =
+    asNonEmptyString(root.summary) ?? "Generated workspace overlay from prompt.";
+
+  const resolvedTeams = resolveTeamsForGeneration(options.globalTeams);
+  const requestedExtends = asNonEmptyString(overlayPayload.extends);
+  const validTeamIds = new Set(resolvedTeams.map((t) => t.id));
+  const resolvedExtends =
+    requestedExtends && validTeamIds.has(requestedExtends)
+      ? requestedExtends
+      : options.fallbackExtends;
+
+  const baseTeam = resolvedTeams.find((t) => t.id === resolvedExtends);
+  const baseMemberIds = new Set((baseTeam?.members ?? []).map((m) => m.id));
+
+  // Domain context
+  const rawDomain = asRecord(overlayPayload.domainContext);
+  const domainSummary = rawDomain ? asNonEmptyString(rawDomain.summary) : undefined;
+  const domainFiles = rawDomain ? asStringArray(rawDomain.files) : [];
+  const domainRules = rawDomain ? asStringArray(rawDomain.rules) : [];
+  const domainContext =
+    domainSummary || domainFiles.length > 0 || domainRules.length > 0
+      ? {
+          ...(domainSummary ? { summary: domainSummary } : {}),
+          ...(domainFiles.length > 0 ? { files: domainFiles } : {}),
+          ...(domainRules.length > 0 ? { rules: domainRules } : {}),
+        }
+      : undefined;
+
+  // Exclude members (only keep IDs that exist in baseTeam when baseTeam is known)
+  const rawExcludes = asStringArray(overlayPayload.excludeMembers);
+  const excludeMembers = Array.from(
+    new Set(
+      baseTeam ? rawExcludes.filter((id) => baseMemberIds.has(id)) : rawExcludes,
+    ),
+  );
+  const excludeSet = new Set(excludeMembers);
+
+  // Override members
+  const rawOverrides = asRecord(overlayPayload.overrideMembers);
+  const overrideMembers: Record<string, MemberOverride> = {};
+  if (rawOverrides) {
+    for (const [memberId, value] of Object.entries(rawOverrides)) {
+      if (excludeSet.has(memberId)) continue;
+      if (baseTeam && !baseMemberIds.has(memberId)) continue;
+      const rec = asRecord(value);
+      if (!rec) continue;
+
+      const cleaned: MemberOverride = {};
+      const role = asNonEmptyString(rec.role);
+      if (role) cleaned.role = role;
+
+      const reqProvider = asNonEmptyString(rec.provider);
+      const reqModel = asNonEmptyString(rec.model);
+      if (reqProvider || reqModel) {
+        const baseMember = baseTeam?.members.find((m) => m.id === memberId);
+        const sel = resolveValidSelection(
+          catalog,
+          reqProvider ?? baseMember?.provider,
+          reqModel ?? baseMember?.model,
+        );
+        if (sel) {
+          if (reqProvider || (baseMember && sel.provider !== baseMember.provider)) {
+            cleaned.provider = sel.provider;
+          }
+          if (reqModel || (baseMember && sel.model !== baseMember.model)) {
+            cleaned.model = sel.model;
+          }
+        }
+      }
+
+      const replacePrompt = asNonEmptyString(rec.replacePrompt);
+      const appendPrompt = asNonEmptyString(rec.appendPrompt);
+      if (replacePrompt) cleaned.replacePrompt = replacePrompt;
+      if (appendPrompt) cleaned.appendPrompt = appendPrompt;
+
+      if (Object.keys(cleaned).length > 0) {
+        overrideMembers[memberId] = cleaned;
+      }
+    }
+  }
+
+  // Local members (avoid colliding with remaining non-excluded base members)
+  const activeBaseIds = new Set(
+    [...baseMemberIds].filter((id) => !excludeSet.has(id)),
+  );
+  const addMembers = sanitizeMemberList(
+    overlayPayload.addMembers,
+    catalog,
+    activeBaseIds,
+  );
+
+  const candidate: ProjectOverlay = {
+    extends: resolvedExtends,
+    ...(domainContext ? { domainContext } : {}),
+    ...(excludeMembers.length > 0 ? { excludeMembers } : {}),
+    ...(Object.keys(overrideMembers).length > 0 ? { overrideMembers } : {}),
+    ...(addMembers.length > 0 ? { addMembers } : {}),
+  };
+
+  return {
+    overlay: ProjectOverlaySchema.parse(candidate),
+    summary,
+  };
+}
+
+async function readWorkspaceHints(workspaceDir: string): Promise<string> {
+  const sections: string[] = [];
+
+  for (const relPath of WORKSPACE_SNIPPET_FILES) {
+    try {
+      const fullPath = path.join(workspaceDir, relPath);
+      const text = await readFile(fullPath, "utf8");
+      const trimmed = text.trim();
+      if (!trimmed) continue;
+      const snippet =
+        trimmed.length > MAX_SNIPPET_CHARS
+          ? `${trimmed.slice(0, MAX_SNIPPET_CHARS)}\n... [truncated]`
+          : trimmed;
+      sections.push(`### ${relPath}\n${snippet}`);
+    } catch {
+      // File not present; skip
+    }
+  }
+
+  return sections.length > 0
+    ? sections.join("\n\n")
+    : "(No AGENTS.md / README.md / manifest files found in workspace root.)";
+}
+
+function buildGlobalTeamSystemPrompt(
+  catalog: ProviderCatalog,
+  existingTeams: GlobalTeam[] = [],
+): string {
+  const resolvedExisting = resolveTeamsForGeneration(existingTeams);
+  const existingOverview =
+    resolvedExisting.length > 0
+      ? [
+          "",
+          'Existing Global Teams (optional: set "extends" to inherit from one as a sub-team):',
+          ...resolvedExisting.map(
+            (team) =>
+              `- ${team.id} (${team.name}): members = [${team.members
+                .map((m) => `${m.id} (${m.role})`)
+                .join(", ")}]`,
+          ),
+        ]
+      : [];
+
+  return [
+    "You are Team Forge's AI team architect inside Paseo.",
+    "Your ONLY task is to output a single valid JSON object defining a GlobalTeam.",
+    "IMPORTANT: Do NOT use any tools, shell commands, or file operations. Reply immediately with raw JSON only (no markdown prose outside JSON).",
+    "",
+    "Available Paseo providers and models on this host (you MUST choose provider and model ONLY from this list):",
+    formatCatalogForPrompt(catalog),
+    ...existingOverview,
+    "",
+    "Output JSON format:",
+    "{",
+    '  "summary": "1-sentence summary of the team you designed (match the user\'s language)",',
+    '  "team": {',
+    '    "id": "kebab-case-slug",',
+    '    "name": "Human Readable Team Name",',
+    '    "description": "Short description",',
+    '    "extends": "<optional existing parent global team id if building a sub-team>",',
+    '    "orchestrator": {',
+    '      "provider": "<exact provider id from list>",',
+    '      "model": "<exact model id from that provider>",',
+    '      "basePrompt": "Clear orchestration instructions"',
+    "    },",
+    '    "excludeMembers": ["<optional parent member id to exclude when extends is set>"],',
+    '    "overrideMembers": {',
+    '      "<optional parent member id>": {',
+    '        "role": "optional overridden role",',
+    '        "provider": "<optional exact provider id>",',
+    '        "model": "<optional exact model id>",',
+    '        "appendPrompt": "optional extra instructions appended to inherited member"',
+    "      }",
+    "    },",
+    '    "members": [',
+    "      {",
+    '        "id": "kebab-case-member-id",',
+    '        "role": "Role Title",',
+    '        "provider": "<exact provider id from list>",',
+    '        "model": "<exact model id from that provider>",',
+    '        "prompt": "Actionable specialist instructions, standards, and boundaries"',
+    "      }",
+    "    ]",
+    "  }",
+    "}",
+    "",
+    "Guidelines:",
+    "- Match the user's language (e.g., Korean if user wrote Korean, English if English) for name, description, roles, and prompts, while keeping IDs in ASCII kebab-case.",
+    '- If the user asks for a sub-team extending an existing team, set "extends" to that parent ID and put only sub-team-specific additions in "members" (using excludeMembers/overrideMembers for parent adjustments).',
+    "- Pick diverse, task-appropriate Paseo models from the available list when multiple providers/models exist.",
+    "- Keep member IDs unique and concise (e.g., architect, backend, frontend, security, qa).",
+  ].join("\n");
+}
+
+function buildWorkspaceOverlaySystemPrompt(
+  catalog: ProviderCatalog,
+  globalTeams: GlobalTeam[],
+  preferredBaseTeamId: string,
+): string {
+  const resolvedTeams = resolveTeamsForGeneration(globalTeams);
+  const teamsOverview = resolvedTeams
+    .map(
+      (team) =>
+        `- ${team.id} (${team.name}${team.extends ? `, extends ${team.extends}` : ""}): members = [${team.members
+          .map((m) => `${m.id} (${m.role}, ${m.provider}/${m.model})`)
+          .join(", ")}]`,
+    )
+    .join("\n");
+
+  return [
+    "You are Team Forge's project overlay architect inside Paseo.",
+    "Your ONLY task is to output a single valid JSON object defining a ProjectOverlay that extends a GlobalTeam for this workspace.",
+    "IMPORTANT: Do NOT use any tools, shell commands, or file operations. Reply immediately with raw JSON only.",
+    "",
+    "Available Paseo providers and models on this host (you MUST choose provider and model ONLY from this list):",
+    formatCatalogForPrompt(catalog),
+    "",
+    "Available Global Teams to extend:",
+    teamsOverview,
+    `Preferred base team ID: "${preferredBaseTeamId}"`,
+    "",
+    "Output JSON format:",
+    "{",
+    '  "summary": "1-sentence summary of the overlay changes (match the user\'s language)",',
+    '  "overlay": {',
+    '    "extends": "<existing global team id>",',
+    '    "domainContext": {',
+    '      "summary": "Project domain and architecture summary",',
+    '      "files": ["AGENTS.md"],',
+    '      "rules": ["Concrete project rule 1", "Concrete project rule 2"]',
+    "    },",
+    '    "excludeMembers": ["<optional base member id to exclude>"],',
+    '    "overrideMembers": {',
+    '      "<existing base member id>": {',
+    '        "role": "optional overridden role",',
+    '        "provider": "<optional exact Paseo provider id>",',
+    '        "model": "<optional exact model id>",',
+    '        "appendPrompt": "optional extra project instructions appended to global prompt"',
+    "      }",
+    "    },",
+    '    "addMembers": [',
+    "      {",
+    '        "id": "kebab-case-local-member-id",',
+    '        "role": "Project Specialist Role",',
+    '        "provider": "<exact Paseo provider id>",',
+    '        "model": "<exact model id>",',
+    '        "prompt": "Domain-specific instructions for this workspace"',
+    "      }",
+    "    ]",
+    "  }",
+    "}",
+    "",
+    "Guidelines:",
+    "- Only put IDs in excludeMembers and overrideMembers that actually exist on the extended Global Team.",
+    "- Ensure addMembers IDs do not collide with non-excluded Global Team member IDs.",
+    "- Only include files in domainContext.files that are plausible workspace-relative files (e.g. AGENTS.md, README.md, docs/...).",
+  ].join("\n");
+}
+
+async function runBackgroundPromptGeneration(options: {
+  paseo: PaseoApi;
+  selection: { provider: string; model: string };
+  systemPrompt: string;
+  userPrompt: string;
+  workspaceId?: string;
+  cwd: string;
+}): Promise<string> {
+  const providerModel = `${options.selection.provider}/${options.selection.model}`;
+
+  const createOptions = {
+    background: true,
+    autoArchive: true,
+    title: "Team Forge Prompt Generator",
+    config: {
+      provider: providerModel,
+      systemPrompt: options.systemPrompt,
+    },
+    prompt: options.userPrompt,
+    metadata: {
+      "teamForge.internalGenerator": true,
+    },
+  };
+
+  const agent = options.workspaceId
+    ? await options.paseo.workspaces.ref(options.workspaceId).agents.create(createOptions)
+    : await options.paseo.agents.create({
+        ...createOptions,
+        cwd: options.cwd,
+      });
+
+  try {
+    const result = await agent.waitForFinish(GENERATION_TIMEOUT_MS);
+
+    if (result.status === "error") {
+      throw new Error(result.error ?? "Background generator agent failed.");
+    }
+    if (result.status === "timeout") {
+      throw new Error("Team generation timed out after 90 seconds. Try a faster model.");
+    }
+
+    if (result.lastMessage && result.lastMessage.trim().length > 0) {
+      return result.lastMessage;
+    }
+
+    // Fallback: inspect tail of timeline for assistant_message
+    const timeline = await agent.timeline.refetch({ direction: "tail", limit: 12 });
+    const entries = timeline?.entries ?? [];
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      const item = entries[i]?.item;
+      if (item && item.type === "assistant_message" && item.text.trim().length > 0) {
+        return item.text;
+      }
+    }
+
+    if (result.status === "permission") {
+      throw new Error(
+        "The selected model requested tool permission instead of replying with JSON. Try another Paseo provider or model.",
+      );
+    }
+
+    throw new Error("The generator agent completed without producing a text response.");
+  } finally {
+    await agent.archive().catch(() => {});
+  }
+}
+
+function buildLanguageGuidance(preferredLanguage?: SupportedLocale): string | null {
+  if (!preferredLanguage || preferredLanguage === "en") return null;
+  const info = LOCALE_BY_CODE[preferredLanguage];
+  if (!info) return null;
+  return `Language requirement: Write all natural-language strings (team name, description, role names, prompts, domain summary, rules, and summary) in ${info.nativeName} (${info.englishName}, ${info.code}), while keeping JSON keys and kebab-case IDs in ASCII.`;
+}
+
+export async function generateGlobalTeamFromPrompt(options: {
+  paseo: PaseoApi;
+  catalog: ProviderCatalog;
+  existingTeams?: GlobalTeam[];
+  prompt: string;
+  provider?: string;
+  model?: string;
+  currentTeam?: GlobalTeam;
+  cwd: string;
+  preferredLanguage?: SupportedLocale;
+}): Promise<{
+  team: GlobalTeam;
+  usedProvider: string;
+  usedModel: string;
+  summary: string;
+}> {
+  const selection = resolveValidSelection(options.catalog, options.provider, options.model);
+  if (!selection) {
+    throw new Error(
+      "No available Paseo provider/model found. Enable at least one provider in Paseo first.",
+    );
+  }
+
+  const systemPrompt = buildGlobalTeamSystemPrompt(options.catalog, options.existingTeams);
+  const langGuidance = buildLanguageGuidance(options.preferredLanguage);
+  const userPromptParts = [
+    options.currentTeam
+      ? `Current GlobalTeam JSON to modify/refine:\n\`\`\`json\n${JSON.stringify(options.currentTeam, null, 2)}\n\`\`\``
+      : "Create a brand-new GlobalTeam from scratch.",
+    ...(langGuidance ? ["", langGuidance] : []),
+    "",
+    `User request:\n${options.prompt}`,
+    "",
+    "Respond with ONLY the valid JSON object.",
+  ];
+
+  const rawText = await runBackgroundPromptGeneration({
+    paseo: options.paseo,
+    selection,
+    systemPrompt,
+    userPrompt: userPromptParts.join("\n"),
+    cwd: options.cwd,
+  });
+
+  const parsedJson = extractJsonFromText(rawText);
+  const { team: generatedTeam, summary } = sanitizeGeneratedGlobalTeam(
+    parsedJson,
+    options.catalog,
+    {
+      keepExistingId: options.currentTeam?.id,
+      existingTeams: options.existingTeams,
+    },
+  );
+
+  const team: GlobalTeam =
+    options.currentTeam?.orchestrator.handoff && !generatedTeam.orchestrator.handoff
+      ? {
+          ...generatedTeam,
+          orchestrator: {
+            ...generatedTeam.orchestrator,
+            handoff: options.currentTeam.orchestrator.handoff,
+          },
+        }
+      : generatedTeam;
+
+  return {
+    team,
+    usedProvider: selection.provider,
+    usedModel: selection.model,
+    summary,
+  };
+}
+
+export async function generateWorkspaceOverlayFromPrompt(options: {
+  paseo: PaseoApi;
+  catalog: ProviderCatalog;
+  workspaceId: string;
+  workspaceDir: string;
+  globalTeams: GlobalTeam[];
+  prompt: string;
+  baseTeamId?: string;
+  provider?: string;
+  model?: string;
+  currentOverlay?: ProjectOverlay;
+  preferredLanguage?: SupportedLocale;
+}): Promise<{
+  overlay: ProjectOverlay;
+  usedProvider: string;
+  usedModel: string;
+  summary: string;
+}> {
+  if (options.globalTeams.length === 0) {
+    throw new Error("Create at least one Global Team before generating a workspace overlay.");
+  }
+
+  const selection = resolveValidSelection(options.catalog, options.provider, options.model);
+  if (!selection) {
+    throw new Error(
+      "No available Paseo provider/model found. Enable at least one provider in Paseo first.",
+    );
+  }
+
+  const preferredBaseTeamId =
+    options.baseTeamId ??
+    options.currentOverlay?.extends ??
+    options.globalTeams[0].id;
+
+  const workspaceHints = await readWorkspaceHints(options.workspaceDir);
+  const systemPrompt = buildWorkspaceOverlaySystemPrompt(
+    options.catalog,
+    options.globalTeams,
+    preferredBaseTeamId,
+  );
+
+  const langGuidance = buildLanguageGuidance(options.preferredLanguage);
+  const userPromptParts = [
+    `Workspace directory: ${options.workspaceDir}`,
+    "",
+    "Workspace context files detected:",
+    workspaceHints,
+    "",
+    options.currentOverlay
+      ? `Current ProjectOverlay JSON to refine:\n\`\`\`json\n${JSON.stringify(options.currentOverlay, null, 2)}\n\`\`\``
+      : `Create a new ProjectOverlay extending "${preferredBaseTeamId}".`,
+    ...(langGuidance ? ["", langGuidance] : []),
+    "",
+    `User request:\n${options.prompt}`,
+    "",
+    "Respond with ONLY the valid JSON object.",
+  ];
+
+  const rawText = await runBackgroundPromptGeneration({
+    paseo: options.paseo,
+    selection,
+    systemPrompt,
+    userPrompt: userPromptParts.join("\n"),
+    workspaceId: options.workspaceId,
+    cwd: options.workspaceDir,
+  });
+
+  const parsedJson = extractJsonFromText(rawText);
+  const { overlay: generatedOverlay, summary } = sanitizeGeneratedOverlay(
+    parsedJson,
+    options.catalog,
+    {
+      globalTeams: options.globalTeams,
+      fallbackExtends: preferredBaseTeamId,
+    },
+  );
+
+  const overlay: ProjectOverlay =
+    options.currentOverlay?.handoff && !generatedOverlay.handoff
+      ? {
+          ...generatedOverlay,
+          handoff: options.currentOverlay.handoff,
+        }
+      : generatedOverlay;
+
+  return {
+    overlay,
+    usedProvider: selection.provider,
+    usedModel: selection.model,
+    summary,
+  };
+}

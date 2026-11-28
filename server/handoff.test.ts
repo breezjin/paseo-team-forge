@@ -1,0 +1,219 @@
+import { describe, expect, it } from "vitest";
+import { handoffOrchestratorRpc, listWorkspaceAgentsRpc } from "../shared/rpc";
+import type { GlobalTeam, ProjectOverlay } from "../shared/schema";
+import {
+  buildFallbackHandoffBriefing,
+  buildHandoffAgentMetadata,
+  buildHandoffTitle,
+  formatTimelineForHandoff,
+  HANDOFF_METADATA_KEYS,
+  resolveHandoffEnabledForAgent,
+} from "./handoff";
+import { mergeTeam } from "./merger";
+import { buildHandoffProtocolMarkdown, buildOrchestratorPrompt } from "./prompt-builder";
+
+const BASE_TEAM: GlobalTeam = {
+  id: "core-engineering",
+  name: "Core Engineering",
+  orchestrator: {
+    provider: "claude",
+    model: "claude-sonnet-5-5",
+    basePrompt: "Coordinate the roster.",
+  },
+  members: [
+    {
+      id: "engineer",
+      role: "Engineer",
+      provider: "codex",
+      model: "gpt-6-sol",
+      prompt: "Write clean code.",
+    },
+  ],
+};
+
+describe("Orchestrator Handoff configuration & merging", () => {
+  it("defaults handoff to disabled (opt-in) when not configured", () => {
+    const effective = mergeTeam(BASE_TEAM, null);
+    expect(effective.handoff).toEqual({
+      enabled: false,
+      preserveTeamRoster: true,
+      source: "default",
+    });
+
+    const prompt = buildOrchestratorPrompt(effective);
+    expect(prompt).not.toContain("Orchestrator Handoff Protocol");
+    expect(prompt).not.toContain("team_forge_handoff");
+  });
+
+  it("inherits global handoff config and injects handoff protocol when enabled", () => {
+    const teamWithHandoff: GlobalTeam = {
+      ...BASE_TEAM,
+      orchestrator: {
+        ...BASE_TEAM.orchestrator,
+        handoff: {
+          enabled: true,
+          preserveTeamRoster: true,
+          defaultTargetProvider: "codex",
+          defaultTargetModel: "gpt-6-sol",
+          instructions: "Include test results and pending PR checks.",
+        },
+      },
+    };
+
+    const effective = mergeTeam(teamWithHandoff, null);
+    expect(effective.handoff).toEqual({
+      enabled: true,
+      preserveTeamRoster: true,
+      defaultTargetProvider: "codex",
+      defaultTargetModel: "gpt-6-sol",
+      instructions: "Include test results and pending PR checks.",
+      source: "global",
+    });
+
+    const prompt = buildOrchestratorPrompt(effective);
+    expect(prompt).toContain("## Orchestrator Handoff Protocol (Optional — Enabled)");
+    expect(prompt).toContain("team_forge_handoff");
+    expect(prompt).toContain("`codex/gpt-6-sol`");
+    expect(prompt).toContain("Include test results and pending PR checks.");
+  });
+
+  it("allows workspace overlay to override global handoff enablement and target", () => {
+    const teamWithHandoff: GlobalTeam = {
+      ...BASE_TEAM,
+      orchestrator: {
+        ...BASE_TEAM.orchestrator,
+        handoff: {
+          enabled: true,
+          preserveTeamRoster: true,
+        },
+      },
+    };
+
+    const disableOverlay: ProjectOverlay = {
+      extends: "core-engineering",
+      handoff: {
+        enabled: false,
+      },
+    };
+    const disabled = mergeTeam(teamWithHandoff, disableOverlay);
+    expect(disabled.handoff.enabled).toBe(false);
+    expect(disabled.handoff.source).toBe("override");
+    expect(buildOrchestratorPrompt(disabled)).not.toContain("team_forge_handoff");
+
+    const enableOverlay: ProjectOverlay = {
+      extends: "core-engineering",
+      handoff: {
+        enabled: true,
+        preserveTeamRoster: false,
+        defaultTargetProvider: "claude",
+        defaultTargetModel: "claude-opus-5-5",
+      },
+    };
+    const enabled = mergeTeam(BASE_TEAM, enableOverlay);
+    expect(enabled.handoff).toEqual({
+      enabled: true,
+      preserveTeamRoster: false,
+      defaultTargetProvider: "claude",
+      defaultTargetModel: "claude-opus-5-5",
+      source: "override",
+    });
+  });
+});
+
+describe("Orchestrator Handoff runtime helpers", () => {
+  it("resolves per-agent metadata override ahead of effective team config", () => {
+    const teamEnabled = mergeTeam(BASE_TEAM, {
+      extends: "core-engineering",
+      handoff: { enabled: true },
+    });
+    const teamDisabled = mergeTeam(BASE_TEAM, null);
+
+    expect(resolveHandoffEnabledForAgent(undefined, null)).toBe(false);
+    expect(resolveHandoffEnabledForAgent(undefined, teamDisabled)).toBe(false);
+    expect(resolveHandoffEnabledForAgent(undefined, teamEnabled)).toBe(true);
+    expect(
+      resolveHandoffEnabledForAgent({ [HANDOFF_METADATA_KEYS.enabled]: true }, teamDisabled),
+    ).toBe(true);
+    expect(
+      resolveHandoffEnabledForAgent({ [HANDOFF_METADATA_KEYS.enabled]: false }, teamEnabled),
+    ).toBe(false);
+  });
+
+  it("formats handoff titles without stacking repeated prefixes", () => {
+    expect(buildHandoffTitle("Refactor auth", undefined, 2)).toBe("[Handoff] Refactor auth");
+    expect(buildHandoffTitle("[Handoff] Refactor auth", undefined, 3)).toBe(
+      "[Handoff #3] Refactor auth",
+    );
+    expect(buildHandoffTitle("[Handoff #3] Refactor auth", "Ship tests", 4)).toBe(
+      "[Handoff #4] Ship tests",
+    );
+  });
+
+  it("builds handoff metadata with incremented generation and optional roster suppression", () => {
+    const first = buildHandoffAgentMetadata({
+      sourceAgentId: "agent-1",
+      previousMetadata: {},
+      teamId: "core-engineering",
+      teamName: "Core Engineering",
+      preserveTeamRoster: true,
+    });
+    expect(first.generation).toBe(2);
+    expect(first.metadata[HANDOFF_METADATA_KEYS.fromAgentId]).toBe("agent-1");
+    expect(first.metadata[HANDOFF_METADATA_KEYS.enabled]).toBe(true);
+    expect(first.metadata[HANDOFF_METADATA_KEYS.disablePromptInjection]).toBeUndefined();
+
+    const second = buildHandoffAgentMetadata({
+      sourceAgentId: "agent-2",
+      previousMetadata: first.metadata,
+      preserveTeamRoster: false,
+    });
+    expect(second.generation).toBe(3);
+    expect(second.metadata[HANDOFF_METADATA_KEYS.disablePromptInjection]).toBe(true);
+  });
+
+  it("formats timeline entries and generates a structured fallback briefing", () => {
+    const transcript = formatTimelineForHandoff([
+      { item: { type: "user_message", text: "Fix the failing merge test" } },
+      { item: { type: "tool_call", name: "bash", status: "completed", summary: "vitest run" } },
+      { item: { type: "assistant_message", text: "Found a bug in server/merger.ts:42" } },
+    ]);
+
+    expect(transcript).toContain("### User");
+    expect(transcript).toContain("Fix the failing merge test");
+    expect(transcript).toContain("[Tool `bash` (completed)] vitest run");
+    expect(transcript).toContain("server/merger.ts:42");
+
+    const briefing = buildFallbackHandoffBriefing({
+      sourceTitle: "Auth fix",
+      sourceAgentId: "agent-42",
+      task: "Finish the remaining unit tests",
+      transcript,
+      teamName: "Core Engineering",
+      instructions: "Keep changes minimal.",
+      generation: 2,
+    });
+
+    expect(briefing).toContain("## Task");
+    expect(briefing).toContain("Finish the remaining unit tests");
+    expect(briefing).toContain("## Context");
+    expect(briefing).toContain("Core Engineering");
+    expect(briefing).toContain("## Constraints");
+    expect(briefing).toContain("Keep changes minimal.");
+    expect(briefing).toContain("## Recent Session Transcript");
+  });
+
+  it("renders standalone handoff protocol markdown cleanly", () => {
+    const md = buildHandoffProtocolMarkdown(
+      { preserveTeamRoster: true },
+      { provider: "claude", model: "claude-sonnet-5-5" },
+    );
+    expect(md).toContain("team_forge_handoff");
+    expect(md).toContain("`claude/claude-sonnet-5-5`");
+  });
+
+  it("uses valid lowercase Paseo RPC method names", () => {
+    const pattern = /^[a-z][a-z0-9._-]*$/;
+    expect(pattern.test(listWorkspaceAgentsRpc.name)).toBe(true);
+    expect(pattern.test(handoffOrchestratorRpc.name)).toBe(true);
+  });
+});

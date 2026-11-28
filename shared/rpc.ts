@@ -1,0 +1,201 @@
+import { defineRpc } from "@getpaseo/plugin";
+import { z } from "zod";
+import {
+  EffectiveTeamSchema,
+  GlobalTeamSchema,
+  ProjectOverlaySchema,
+  TeamIdSchema,
+} from "./schema";
+
+export const ProviderModelOptionSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  description: z.string().optional(),
+  isDefault: z.boolean().optional(),
+});
+export type ProviderModelOption = z.infer<typeof ProviderModelOptionSchema>;
+
+export const ProviderCatalogEntrySchema = z.object({
+  provider: z.string().min(1),
+  label: z.string().min(1),
+  status: z.enum(["ready", "loading", "error", "unavailable"]),
+  enabled: z.boolean(),
+  models: z.array(ProviderModelOptionSchema),
+});
+export type ProviderCatalogEntry = z.infer<typeof ProviderCatalogEntrySchema>;
+
+export const ProviderSelectionSchema = z.object({
+  provider: z.string().min(1),
+  model: z.string().min(1),
+});
+export type ProviderSelection = z.infer<typeof ProviderSelectionSchema>;
+
+export const WorkspaceAgentSummarySchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  provider: z.string(),
+  model: z.string().nullable(),
+  status: z.string(),
+  updatedAt: z.string().optional(),
+  handoffEnabled: z.boolean().nullable(),
+  handoffGeneration: z.number().int().min(1),
+  handoffFromAgentId: z.string().nullable(),
+});
+export type WorkspaceAgentSummary = z.infer<typeof WorkspaceAgentSummarySchema>;
+
+export const WorkspaceTeamStateSchema = z.object({
+  workspaceId: z.string(),
+  workspaceDir: z.string(),
+  overlayPath: z.string(),
+  overlay: ProjectOverlaySchema.nullable(),
+  effectiveTeam: EffectiveTeamSchema.nullable(),
+  promptMarkdown: z.string().nullable(),
+  warnings: z.array(z.string()),
+});
+export type WorkspaceTeamState = z.infer<typeof WorkspaceTeamStateSchema>;
+
+export const listProvidersRpc = defineRpc({
+  name: "team-forge.providers.list",
+  input: z.object({
+    workspaceId: z.string().min(1).optional(),
+  }),
+  output: z.object({
+    providers: z.array(ProviderCatalogEntrySchema),
+    defaultSelection: ProviderSelectionSchema.nullable(),
+  }),
+});
+
+export const listGlobalTeamsRpc = defineRpc({
+  name: "team-forge.global-teams.list",
+  input: z.object({}),
+  output: z.object({
+    teams: z.array(GlobalTeamSchema),
+    warnings: z.array(z.string()),
+    storageDir: z.string(),
+  }),
+});
+
+export const getGlobalTeamRpc = defineRpc({
+  name: "team-forge.global-teams.get",
+  input: z.object({
+    id: TeamIdSchema,
+  }),
+  output: z.object({
+    team: GlobalTeamSchema.nullable(),
+  }),
+});
+
+export const saveGlobalTeamRpc = defineRpc({
+  name: "team-forge.global-teams.save",
+  input: z.object({
+    team: GlobalTeamSchema,
+  }),
+  output: z.object({
+    team: GlobalTeamSchema,
+  }),
+});
+
+export const deleteGlobalTeamRpc = defineRpc({
+  name: "team-forge.global-teams.delete",
+  input: z.object({
+    id: TeamIdSchema,
+  }),
+  output: z.object({
+    deleted: z.boolean(),
+  }),
+});
+
+export const generateGlobalTeamRpc = defineRpc({
+  name: "team-forge.global-teams.generate",
+  input: z.object({
+    prompt: z.string().trim().min(1),
+    provider: z.string().min(1).optional(),
+    model: z.string().min(1).optional(),
+    currentTeam: GlobalTeamSchema.optional(),
+  }),
+  output: z.object({
+    team: GlobalTeamSchema,
+    usedProvider: z.string(),
+    usedModel: z.string(),
+    summary: z.string(),
+  }),
+});
+
+export const getWorkspaceTeamRpc = defineRpc({
+  name: "team-forge.workspace.get",
+  input: z.object({
+    workspaceId: z.string().min(1),
+  }),
+  output: WorkspaceTeamStateSchema,
+});
+
+export const saveWorkspaceOverlayRpc = defineRpc({
+  name: "team-forge.workspace.save-overlay",
+  input: z.object({
+    workspaceId: z.string().min(1),
+    overlay: ProjectOverlaySchema,
+  }),
+  output: WorkspaceTeamStateSchema,
+});
+
+export const deleteWorkspaceOverlayRpc = defineRpc({
+  name: "team-forge.workspace.delete-overlay",
+  input: z.object({
+    workspaceId: z.string().min(1),
+  }),
+  output: z.object({
+    deleted: z.boolean(),
+  }),
+});
+
+export const generateWorkspaceOverlayRpc = defineRpc({
+  name: "team-forge.workspace.generate-overlay",
+  input: z.object({
+    workspaceId: z.string().min(1),
+    prompt: z.string().trim().min(1),
+    baseTeamId: TeamIdSchema.optional(),
+    provider: z.string().min(1).optional(),
+    model: z.string().min(1).optional(),
+    currentOverlay: ProjectOverlaySchema.optional(),
+  }),
+  output: z.object({
+    overlay: ProjectOverlaySchema,
+    usedProvider: z.string(),
+    usedModel: z.string(),
+    summary: z.string(),
+  }),
+});
+
+export const listWorkspaceAgentsRpc = defineRpc({
+  name: "team-forge.workspace.agents",
+  input: z.object({
+    workspaceId: z.string().min(1),
+  }),
+  output: z.object({
+    agents: z.array(WorkspaceAgentSummarySchema),
+  }),
+});
+
+export const handoffOrchestratorRpc = defineRpc({
+  name: "team-forge.workspace.handoff",
+  input: z.object({
+    workspaceId: z.string().min(1),
+    sourceAgentId: z.string().min(1),
+    task: z.string().optional(),
+    provider: z.string().min(1).optional(),
+    model: z.string().min(1).optional(),
+    briefingMode: z.enum(["auto", "manual"]).optional(),
+    customBriefing: z.string().optional(),
+    archiveSource: z.boolean().optional(),
+  }),
+  output: z.object({
+    newAgentId: z.string(),
+    sourceAgentId: z.string(),
+    title: z.string(),
+    provider: z.string(),
+    model: z.string(),
+    briefing: z.string(),
+    generation: z.number().int().min(2),
+    usedFallbackSummary: z.boolean(),
+  }),
+});
