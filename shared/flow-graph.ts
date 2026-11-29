@@ -223,6 +223,43 @@ function flattenTreeChildren(nodes: SessionTreeNode[]): DashboardAgentSession[] 
   return out;
 }
 
+export interface BranchConnectorLayout {
+  centers: Record<string, number>;
+  totalHeight: number;
+  junctionY: number;
+}
+
+/**
+ * Computes exact deterministic vertical center coordinates for each branch row
+ * from measured row heights + rowGap (avoiding stale `onLayout.y` coordinates when
+ * siblings reorder, filter, or toggle density in React Native Web).
+ */
+export function computeBranchConnectorLayout(
+  branchIds: string[],
+  measuredHeights: Record<string, number>,
+  rowGap: number,
+  defaultRowHeight: number,
+): BranchConnectorLayout {
+  const centers: Record<string, number> = {};
+  let cursorY = 0;
+
+  for (let i = 0; i < branchIds.length; i++) {
+    const id = branchIds[i]!;
+    const rawH = measuredHeights[id];
+    const height = rawH && rawH > 0 ? rawH : defaultRowHeight;
+    centers[id] = cursorY + height / 2;
+    cursorY += height;
+    if (i < branchIds.length - 1) {
+      cursorY += rowGap;
+    }
+  }
+
+  const totalHeight = cursorY;
+  const junctionY = totalHeight > 0 ? totalHeight / 2 : defaultRowHeight / 2;
+
+  return { centers, totalHeight, junctionY };
+}
+
 /**
  * Pure builder converting workspace roster + live session trees into an Orchestrator -> Specialists flow model.
  */

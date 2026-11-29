@@ -18,6 +18,7 @@ import type {
 import {
   buildWorkspaceFlowModel,
   classifyFlowSessionStatus,
+  computeBranchConnectorLayout,
   filterWorkspaceFlowModel,
   withAlpha,
   type FlowNodeStatus,
@@ -331,8 +332,9 @@ const SignalPacket = memo(function SignalPacket({
 });
 
 /**
- * Orthogonal rounded connector bus between Orchestrator (left) and Specialist stack (right).
- * Renders crisp static lines with accent highlights for running paths + lightweight traveling packets.
+ * Pixel-exact orthogonal connector bus between Orchestrator (left) and Specialist stack (right).
+ * Draws an unbroken vertical spine, status-highlighted paths for both running and attention nodes,
+ * a central junction hub, per-branch horizontal arms + terminal pins, and traveling signal packets.
  */
 const FlowConnectors = memo(function FlowConnectors({
   theme,
@@ -363,12 +365,22 @@ const FlowConnectors = memo(function FlowConnectors({
   const runningNodes = positioned.filter((b) => b.status === "running");
   const attentionNodes = positioned.filter((b) => b.status === "attention");
   const hasAnyRunning = runningNodes.length > 0;
+  const hasAnyAttention = attentionNodes.length > 0;
 
   const activeColor = theme.colors.accent;
   const attentionColor = theme.colors.statusWarning;
-  const baseLineColor = theme.colors.border;
+  const successColor = theme.colors.statusSuccess;
+  const baseLineColor = withAlpha(theme.colors.foregroundMuted, 0.34);
 
-  // Single deduplicated active vertical spine spanning junctionY + all running branches
+  // Deduplicated highlighted vertical spine spans for attention and running paths
+  let attnMinY = junctionY;
+  let attnMaxY = junctionY;
+  for (const node of attentionNodes) {
+    const cy = centers[node.id]!;
+    if (cy < attnMinY) attnMinY = cy;
+    if (cy > attnMaxY) attnMaxY = cy;
+  }
+
   let activeMinY = junctionY;
   let activeMaxY = junctionY;
   for (const node of runningNodes) {
@@ -376,6 +388,25 @@ const FlowConnectors = memo(function FlowConnectors({
     if (cy < activeMinY) activeMinY = cy;
     if (cy > activeMaxY) activeMaxY = cy;
   }
+
+  const allDimmed =
+    positioned.every((b) => b.status === "standby" || b.status === "closed") && !rootRunning;
+  const stemHeight = hasAnyRunning ? 2 : hasAnyAttention || rootRunning ? 1.5 : 1;
+  const stemColor = hasAnyRunning
+    ? withAlpha(activeColor, 0.85)
+    : hasAnyAttention
+      ? withAlpha(attentionColor, 0.8)
+      : rootRunning
+        ? withAlpha(activeColor, 0.55)
+        : baseLineColor;
+
+  const hubColor = hasAnyRunning
+    ? activeColor
+    : hasAnyAttention
+      ? attentionColor
+      : rootRunning
+        ? withAlpha(activeColor, 0.7)
+        : withAlpha(theme.colors.foregroundMuted, 0.5);
 
   return (
     <View
@@ -388,74 +419,108 @@ const FlowConnectors = memo(function FlowConnectors({
         width: stem + branchLen,
       }}
     >
-      {/* Static vertical spine */}
-      {maxY > minY ? (
-        <View
-          style={{
-            position: "absolute",
-            left: stem,
-            top: minY + 6,
-            height: Math.max(0, maxY - minY - 12),
-            borderLeftWidth: 1,
-            borderColor: baseLineColor,
-          }}
-        />
-      ) : null}
-
-      {/* Highlighted active vertical spine (single view, deduplicated) */}
-      {hasAnyRunning && activeMaxY > activeMinY + 2 ? (
+      {/* Full unbroken base vertical spine */}
+      {positioned.length > 1 && maxY > minY ? (
         <View
           style={{
             position: "absolute",
             left: stem - 0.5,
-            top: activeMinY,
-            height: activeMaxY - activeMinY,
-            width: 2,
-            backgroundColor: withAlpha(activeColor, 0.72),
+            top: minY,
+            height: maxY - minY,
+            width: 1,
+            backgroundColor: allDimmed
+              ? withAlpha(theme.colors.foregroundMuted, 0.25)
+              : baseLineColor,
+          }}
+        />
+      ) : null}
+
+      {/* Highlighted attention vertical spine (connects attention branches cleanly to Orchestrator) */}
+      {hasAnyAttention && attnMaxY > attnMinY + 0.5 ? (
+        <View
+          style={{
+            position: "absolute",
+            left: stem - 0.75,
+            top: attnMinY,
+            height: attnMaxY - attnMinY,
+            width: 1.5,
+            backgroundColor: withAlpha(attentionColor, 0.72),
             borderRadius: 1,
           }}
         />
       ) : null}
 
-      {/* Left stem from Orchestrator */}
-      <View
-        style={{
-          position: "absolute",
-          left: 0,
-          top: junctionY - (hasAnyRunning ? 0.5 : 0),
-          width: stem,
-          borderTopWidth: hasAnyRunning ? 2 : 1,
-          borderColor: hasAnyRunning
-            ? withAlpha(activeColor, 0.8)
-            : rootRunning
-              ? withAlpha(activeColor, 0.5)
-              : baseLineColor,
-          borderStyle:
-            positioned.every((b) => b.status === "standby" || b.status === "closed") && !rootRunning
-              ? "dashed"
-              : "solid",
-        }}
-      />
+      {/* Highlighted active running vertical spine (drawn above attention/base) */}
+      {hasAnyRunning && activeMaxY > activeMinY + 0.5 ? (
+        <View
+          style={{
+            position: "absolute",
+            left: stem - 1,
+            top: activeMinY,
+            height: activeMaxY - activeMinY,
+            width: 2,
+            backgroundColor: withAlpha(activeColor, 0.82),
+            borderRadius: 1,
+          }}
+        />
+      ) : null}
 
-      {/* Rounded branches to each member */}
+      {/* Left stem from Orchestrator right edge to spine */}
+      {allDimmed ? (
+        <View
+          style={{
+            position: "absolute",
+            left: 0,
+            top: junctionY - 0.5,
+            width: stem,
+            height: 0,
+            borderTopWidth: 1,
+            borderColor: baseLineColor,
+            borderStyle: "dashed",
+          }}
+        />
+      ) : (
+        <View
+          style={{
+            position: "absolute",
+            left: 0,
+            top: junctionY - stemHeight / 2,
+            width: stem,
+            height: stemHeight,
+            backgroundColor: stemColor,
+          }}
+        />
+      )}
+
+      {/* Horizontal arm + terminal connector pin for every branch */}
       {positioned.map((branch) => {
         const centerY = centers[branch.id]!;
-        const delta = centerY - junctionY;
-        const straight = Math.abs(delta) < 1.5 || positioned.length === 1;
-        const radius = Math.min(7, Math.abs(delta));
-        const above = delta < 0;
         const isStandby = branch.status === "standby";
         const isClosed = branch.status === "closed";
         const isAttention = branch.status === "attention";
         const isRunning = branch.status === "running";
-        const branchColor = isRunning
+        const isIdle = branch.status === "idle";
+        const isDashed = isStandby || isClosed;
+
+        const armHeight = isRunning ? 2 : isAttention ? 1.5 : 1;
+        const armColor = isRunning
           ? withAlpha(activeColor, 0.85)
           : isAttention
-            ? withAlpha(attentionColor, 0.75)
-            : isClosed
-              ? withAlpha(theme.colors.foregroundMuted, 0.35)
-              : baseLineColor;
-        const lineWidth = isRunning ? 1.75 : isAttention ? 1.5 : 1;
+            ? withAlpha(attentionColor, 0.8)
+            : isIdle
+              ? withAlpha(successColor, 0.45)
+              : isClosed
+                ? withAlpha(theme.colors.foregroundMuted, 0.28)
+                : withAlpha(theme.colors.foregroundMuted, 0.34);
+
+        const pinSize = isRunning || isAttention ? 5.5 : 4;
+        const pinColor = isRunning
+          ? activeColor
+          : isAttention
+            ? attentionColor
+            : isIdle
+              ? withAlpha(successColor, 0.75)
+              : withAlpha(theme.colors.foregroundMuted, 0.45);
 
         return (
           <View
@@ -463,21 +528,22 @@ const FlowConnectors = memo(function FlowConnectors({
             style={{
               position: "absolute",
               left: stem,
-              top: 0,
-              bottom: 0,
+              top: centerY - 4,
               width: branchLen,
+              height: 8,
             }}
           >
-            {straight ? (
+            {isDashed ? (
               <View
                 style={{
                   position: "absolute",
                   left: 0,
-                  right: 0,
-                  top: centerY,
-                  borderTopWidth: lineWidth,
-                  borderColor: branchColor,
-                  borderStyle: isStandby || isClosed ? "dashed" : "solid",
+                  right: 2,
+                  top: 3.5,
+                  height: 0,
+                  borderTopWidth: 1,
+                  borderColor: armColor,
+                  borderStyle: "dashed",
                 }}
               />
             ) : (
@@ -485,22 +551,44 @@ const FlowConnectors = memo(function FlowConnectors({
                 style={{
                   position: "absolute",
                   left: 0,
-                  right: 0,
-                  top: above ? centerY : centerY - radius,
-                  height: radius,
-                  borderLeftWidth: lineWidth,
-                  borderTopWidth: above ? lineWidth : 0,
-                  borderBottomWidth: above ? 0 : lineWidth,
-                  borderTopLeftRadius: above ? radius : 0,
-                  borderBottomLeftRadius: above ? 0 : radius,
-                  borderColor: branchColor,
-                  borderStyle: isStandby || isClosed ? "dashed" : "solid",
+                  right: 1,
+                  top: 4 - armHeight / 2,
+                  height: armHeight,
+                  backgroundColor: armColor,
                 }}
               />
             )}
+
+            {/* Terminal connection pin at branch card edge */}
+            <View
+              style={{
+                position: "absolute",
+                right: -pinSize / 2 + 1,
+                top: 4 - pinSize / 2,
+                width: pinSize,
+                height: pinSize,
+                borderRadius: pinSize / 2,
+                backgroundColor: pinColor,
+              }}
+            />
           </View>
         );
       })}
+
+      {/* Central junction hub anchor at (stem, junctionY) */}
+      {positioned.length > 1 ? (
+        <View
+          style={{
+            position: "absolute",
+            left: stem - 3,
+            top: junctionY - 3,
+            width: 6,
+            height: 6,
+            borderRadius: 3,
+            backgroundColor: hubColor,
+          }}
+        />
+      ) : null}
 
       {/* Lightweight traveling packets for running branches (cap at 6 packets max for large teams) */}
       {runningNodes.slice(0, 6).map((branch, idx) => (
@@ -516,25 +604,6 @@ const FlowConnectors = memo(function FlowConnectors({
           glowColor={activeColor}
         />
       ))}
-
-      {/* Attention beacon dots at junction */}
-      {attentionNodes.map((branch) => {
-        const centerY = centers[branch.id]!;
-        return (
-          <View
-            key={`attn:${branch.id}`}
-            style={{
-              position: "absolute",
-              left: stem + branchLen - 4,
-              top: centerY - 3,
-              width: 6,
-              height: 6,
-              borderRadius: 3,
-              backgroundColor: attentionColor,
-            }}
-          />
-        );
-      })}
     </View>
   );
 });
@@ -894,17 +963,20 @@ export const TeamFlowGraph = memo(function TeamFlowGraph({
     [liveModel, showCompleted],
   );
 
-  // Layout measurements for exact connector alignment
-  const [centers, setCenters] = useState<Record<string, number>>({});
-  const [stackHeight, setStackHeight] = useState(0);
+  const isSimple = density === "simple";
+  const rowGap = isSimple ? 5 : 7;
+  const defaultRowHeight = isSimple ? 34 : 72;
 
-  const handleBranchLayout = useCallback((branchId: string, y: number, height: number) => {
-    const center = y + height / 2;
-    setCenters((prev) => {
-      if (prev[branchId] !== undefined && Math.abs(prev[branchId] - center) < 0.5) {
+  // Deterministic height-only measurements keyed by density + branchId (immune to stale RNW onLayout.y)
+  const [branchHeights, setBranchHeights] = useState<Record<string, number>>({});
+
+  const handleBranchHeight = useCallback((heightKey: string, height: number) => {
+    if (height <= 0) return;
+    setBranchHeights((prev) => {
+      if (prev[heightKey] !== undefined && Math.abs(prev[heightKey] - height) < 0.5) {
         return prev;
       }
-      return { ...prev, [branchId]: center };
+      return { ...prev, [heightKey]: height };
     });
   }, []);
 
@@ -913,12 +985,18 @@ export const TeamFlowGraph = memo(function TeamFlowGraph({
   useSharedClock(pulseClock, model.hasActiveFlow);
   const packetClockVal = useSharedClock(packetClock, hasRunningBranch);
 
-  const junctionY = useMemo(() => {
-    if (stackHeight > 0) return stackHeight / 2;
-    const vals = Object.values(centers);
-    if (vals.length === 0) return 36;
-    return (Math.min(...vals) + Math.max(...vals)) / 2;
-  }, [stackHeight, centers]);
+  const { centers, junctionY } = useMemo(() => {
+    const heightsForDensity: Record<string, number> = {};
+    const ids: string[] = [];
+    for (const b of model.branches) {
+      ids.push(b.id);
+      const measured = branchHeights[`${density}:${b.id}`];
+      if (measured && measured > 0) {
+        heightsForDensity[b.id] = measured;
+      }
+    }
+    return computeBranchConnectorLayout(ids, heightsForDensity, rowGap, defaultRowHeight);
+  }, [model.branches, branchHeights, density, rowGap, defaultRowHeight]);
 
   // Subscribe LiveStatusProbe on liveModel (pre-filter) so an idle session resuming to running reappears in 0ms
   const probeSessionIds = useMemo(() => {
@@ -938,7 +1016,6 @@ export const TeamFlowGraph = memo(function TeamFlowGraph({
     return null;
   }
 
-  const isSimple = density === "simple";
   const stem = isSimple ? 20 : 24;
   const branchLen = isSimple ? 22 : 26;
   const rootWidth = isSimple
@@ -1331,12 +1408,6 @@ export const TeamFlowGraph = memo(function TeamFlowGraph({
                   position: "relative",
                   paddingLeft: stem + branchLen,
                 }}
-                onLayout={(event) => {
-                  const h = event.nativeEvent.layout.height;
-                  if (Math.abs(h - stackHeight) > 0.5) {
-                    setStackHeight(h);
-                  }
-                }}
               >
                 <FlowConnectors
                   theme={theme}
@@ -1349,7 +1420,7 @@ export const TeamFlowGraph = memo(function TeamFlowGraph({
                   rootRunning={model.root.status === "running"}
                 />
 
-                <View style={{ gap: isSimple ? 5 : 7 }}>
+                <View style={{ gap: rowGap }}>
                   {model.branches.map((branch) => {
                     const modelLabel = formatModelLabel(branch.provider, branch.model);
                     const badgeLabel =
@@ -1369,12 +1440,13 @@ export const TeamFlowGraph = memo(function TeamFlowGraph({
                           ? "override"
                           : "local";
 
+                    const heightKey = `${density}:${branch.id}`;
+
                     return (
                       <View
                         key={branch.id}
                         onLayout={(event) => {
-                          const { y, height } = event.nativeEvent.layout;
-                          handleBranchLayout(branch.id, y, height);
+                          handleBranchHeight(heightKey, event.nativeEvent.layout.height);
                         }}
                       >
                         <AnimatedFlowCardShell

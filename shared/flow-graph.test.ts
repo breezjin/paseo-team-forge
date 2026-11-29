@@ -7,6 +7,7 @@ import {
 import {
   buildWorkspaceFlowModel,
   classifyFlowSessionStatus,
+  computeBranchConnectorLayout,
   filterWorkspaceFlowModel,
   isAcknowledgedCompletedFlowStatus,
   withAlpha,
@@ -418,5 +419,29 @@ describe("buildWorkspaceFlowModel", () => {
     const shown = filterWorkspaceFlowModel(fullModel, { showCompleted: true });
     expect(shown.hiddenCompletedCount).toBe(0);
     expect(shown.model.branches.length).toBe(fullModel.branches.length);
+  });
+
+  it("computes deterministic branch connector centers without stale coordinates on reorder or filter", () => {
+    const heights = { a: 36, b: 50, c: 36 };
+    const first = computeBranchConnectorLayout(["a", "b", "c"], heights, 6, 36);
+    expect(first.centers).toEqual({
+      a: 18,
+      b: 36 + 6 + 25,
+      c: 36 + 6 + 50 + 6 + 18,
+    });
+    expect(first.totalHeight).toBe(36 + 6 + 50 + 6 + 36);
+    expect(first.junctionY).toBe(first.totalHeight / 2);
+
+    // Reordering and removing "b" immediately recalculates "c" center without stale y
+    const filtered = computeBranchConnectorLayout(["c", "a"], heights, 6, 36);
+    expect(filtered.centers).toEqual({
+      c: 18,
+      a: 36 + 6 + 18,
+    });
+    expect(filtered.centers["b"]).toBeUndefined();
+
+    // Unmeasured new branch "d" falls back to defaultRowHeight immediately (never omitted)
+    const withNew = computeBranchConnectorLayout(["a", "d"], heights, 6, 34);
+    expect(withNew.centers["d"]).toBe(36 + 6 + 17);
   });
 });
