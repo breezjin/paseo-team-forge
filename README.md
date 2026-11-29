@@ -39,7 +39,7 @@ Before submitting to the Paseo plugin registry, add at least one UI screenshot (
   "icon": "assets/icon.png",
   "media": [
     "assets/global-teams.png",
-    "assets/workspace-panel.png"
+    "assets/session-dashboard.png"
   ]
 }
 ```

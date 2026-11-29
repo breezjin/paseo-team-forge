@@ -8,7 +8,7 @@ Place the PNG/JPG/WebP/GIF screenshots and optional PNG icon for the Paseo plugi
 | --- | --- | --- | --- |
 | `icon.png` | Optional | Plugin icon in Paseo and the registry | Square PNG (e.g. `512x512` or `256x256`) |
 | `global-teams.png` | Required (at least 1 screenshot) | Card thumbnail (first entry in `media`) | **Global Teams** screen showing a sample team template, inheritance, and provider/model pickers |
-| `workspace-panel.png` | Recommended | Feature screenshot | **Workspace Team Panel** showing merged roster badges (`[Global]`, `[Override]`, `[Local]`) and prompt preview |
+| `session-dashboard.png` | Recommended | Feature screenshot | **Session Dashboard** showing live Orchestrator-to-Specialist flow graph, Simple/Detailed density controls, and real-time status tracking |
 | `handoff.png` | Optional | Feature screenshot | **Orchestrator Handoff** card or composer toggle in action |
 
 ## Paseo registry media rules
@@ -28,7 +28,7 @@ Once your images are saved in `assets/`, add only the files that exist to `paseo
   "icon": "assets/icon.png",
   "media": [
     "assets/global-teams.png",
-    "assets/workspace-panel.png"
+    "assets/session-dashboard.png"
   ]
 }
 ```

@@ -11,7 +11,7 @@
   },
   "media": [
     "assets/global-teams.png",
-    "assets/workspace-panel.png"
+    "assets/session-dashboard.png"
   ],
   "requirements": {
     "paseo": ">=0.17.0"
