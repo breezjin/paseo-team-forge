@@ -7,6 +7,8 @@ import {
 import {
   buildWorkspaceFlowModel,
   classifyFlowSessionStatus,
+  filterWorkspaceFlowModel,
+  isAcknowledgedCompletedFlowStatus,
   withAlpha,
 } from "./flow-graph";
 
@@ -115,7 +117,7 @@ describe("classifyFlowSessionStatus", () => {
       classifyFlowSessionStatus({ status: "idle", pendingPermissionCount: 1 }),
     ).toBe("attention");
     expect(classifyFlowSessionStatus({ status: "idle" })).toBe("idle");
-    expect(classifyFlowSessionStatus({ status: "closed" })).toBe("standby");
+    expect(classifyFlowSessionStatus({ status: "closed" })).toBe("closed");
   });
 });
 
@@ -256,5 +258,165 @@ describe("buildWorkspaceFlowModel", () => {
       source: "subagent",
       pendingPermissions: 1,
     });
+  });
+
+  it("propagates contextUtilizationPct and turnCount to root and branch nodes", () => {
+    const workspace = makeWorkspace();
+    const sessions = [
+      makeSession({
+        id: "orch-1",
+        status: "running",
+        turnCount: 7,
+        usage: {
+          inputTokens: 80000,
+          outputTokens: 5000,
+          cachedInputTokens: 0,
+          contextWindowUsedTokens: 80000,
+          contextWindowMaxTokens: 100000,
+          contextUtilizationPct: 80,
+          totalCostUsd: 0.42,
+        },
+      }),
+      makeSession({
+        id: "sub-qa",
+        parentAgentId: "orch-1",
+        matchedMemberId: "qa",
+        matchedMemberRole: "QA",
+        status: "idle",
+        turnCount: 3,
+        usage: {
+          inputTokens: 25000,
+          outputTokens: 2000,
+          cachedInputTokens: 0,
+          contextWindowUsedTokens: 25000,
+          contextWindowMaxTokens: 100000,
+          contextUtilizationPct: 25,
+          totalCostUsd: 0.08,
+        },
+      }),
+    ];
+
+    const trees = buildSessionTrees(sessions);
+    const model = buildWorkspaceFlowModel({
+      workspace,
+      sessions,
+      trees,
+      orchestratorLabel: "Orchestrator",
+    });
+
+    expect(model.root.contextUtilizationPct).toBe(80);
+    expect(model.root.turnCount).toBe(7);
+    expect(model.branches[0]).toMatchObject({
+      id: "member:qa",
+      contextUtilizationPct: 25,
+      turnCount: 3,
+    });
+    expect(model.branches[1]).toMatchObject({
+      id: "member:frontend",
+      contextUtilizationPct: null,
+      turnCount: 0,
+    });
+  });
+
+  it("distinguishes closed sessions from standby roster slots and orders closed last", () => {
+    const workspace = makeWorkspace();
+    const sessions = [
+      makeSession({ id: "orch-1", status: "idle" }),
+      makeSession({
+        id: "sub-qa-closed",
+        parentAgentId: "orch-1",
+        matchedMemberId: "qa",
+        matchedMemberRole: "QA",
+        status: "closed",
+      }),
+      makeSession({
+        id: "sub-running",
+        parentAgentId: "orch-1",
+        title: "Hotfix Worker",
+        status: "running",
+      }),
+    ];
+
+    const trees = buildSessionTrees(sessions);
+    const model = buildWorkspaceFlowModel({
+      workspace,
+      sessions,
+      trees,
+      orchestratorLabel: "Orchestrator",
+    });
+
+    expect(model.root.closedCount).toBe(1);
+    expect(model.branches.map((b) => b.status)).toEqual(["running", "standby", "closed"]);
+    expect(model.branches[2]).toMatchObject({
+      id: "member:qa",
+      sessionId: "sub-qa-closed",
+      status: "closed",
+    });
+  });
+
+  it("hides acknowledged completed (idle/closed) branches while keeping running, unacknowledged finished (attention), and standby", () => {
+    const workspace = makeWorkspace();
+    const sessions = [
+      makeSession({ id: "orch-1", status: "idle", requiresAttention: false }),
+      makeSession({
+        id: "sub-running",
+        parentAgentId: "orch-1",
+        title: "Active Runner",
+        status: "running",
+      }),
+      makeSession({
+        id: "sub-finished-unread",
+        parentAgentId: "orch-1",
+        title: "Unchecked Done",
+        status: "idle",
+        requiresAttention: true,
+        attentionReason: "finished",
+      }),
+      makeSession({
+        id: "sub-qa-checked",
+        parentAgentId: "orch-1",
+        matchedMemberId: "qa",
+        matchedMemberRole: "QA",
+        status: "idle",
+        requiresAttention: false,
+      }),
+      makeSession({
+        id: "sub-closed",
+        parentAgentId: "orch-1",
+        title: "Old Closed Task",
+        status: "closed",
+      }),
+    ];
+
+    const trees = buildSessionTrees(sessions);
+    const fullModel = buildWorkspaceFlowModel({
+      workspace,
+      sessions,
+      trees,
+      orchestratorLabel: "Orchestrator",
+    });
+
+    expect(isAcknowledgedCompletedFlowStatus("idle")).toBe(true);
+    expect(isAcknowledgedCompletedFlowStatus("closed")).toBe(true);
+    expect(isAcknowledgedCompletedFlowStatus("running")).toBe(false);
+    expect(isAcknowledgedCompletedFlowStatus("attention")).toBe(false);
+    expect(isAcknowledgedCompletedFlowStatus("standby")).toBe(false);
+
+    const hidden = filterWorkspaceFlowModel(fullModel, { showCompleted: false });
+    // Hidden: root (idle) + sub-qa-checked (idle) + sub-closed (closed) = 3
+    expect(hidden.hiddenCompletedCount).toBe(3);
+    expect(hidden.model.branches.map((b) => b.status)).toEqual([
+      "running",
+      "attention",
+      "standby",
+    ]);
+    expect(hidden.model.branches.find((b) => b.sessionId === "sub-finished-unread")).toBeTruthy();
+    expect(hidden.model.branches.find((b) => b.sessionId === "sub-qa-checked")).toBeUndefined();
+    expect(hidden.model.branches.find((b) => b.sessionId === "sub-closed")).toBeUndefined();
+    expect(hidden.model.hasActiveFlow).toBe(true);
+
+    const shown = filterWorkspaceFlowModel(fullModel, { showCompleted: true });
+    expect(shown.hiddenCompletedCount).toBe(0);
+    expect(shown.model.branches.length).toBe(fullModel.branches.length);
   });
 });

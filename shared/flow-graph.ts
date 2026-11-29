@@ -5,7 +5,7 @@ import type {
   SessionTreeNode,
 } from "./dashboard";
 
-export type FlowNodeStatus = "running" | "attention" | "idle" | "standby";
+export type FlowNodeStatus = "running" | "attention" | "idle" | "closed" | "standby";
 
 export interface FlowRootNode {
   id: string;
@@ -19,6 +19,9 @@ export interface FlowRootNode {
   generation: number;
   runningCount: number;
   attentionCount: number;
+  closedCount: number;
+  contextUtilizationPct: number | null;
+  turnCount: number;
 }
 
 export interface FlowBranchNode {
@@ -34,6 +37,8 @@ export interface FlowBranchNode {
   activeCount: number;
   generation: number;
   pendingPermissions: number;
+  contextUtilizationPct: number | null;
+  turnCount: number;
 }
 
 export interface WorkspaceFlowModel {
@@ -92,20 +97,98 @@ export function classifyFlowSessionStatus(session: {
     return "attention";
   }
   if (session.status === "closed") {
-    return "standby";
+    return "closed";
   }
   return "idle";
+}
+
+/**
+ * True when a node represents a completed session already acknowledged by the user
+ * (idle without attention/permission/error flags, or closed).
+ */
+export function isAcknowledgedCompletedFlowStatus(status: FlowNodeStatus): boolean {
+  return status === "idle" || status === "closed";
+}
+
+/**
+ * Filters acknowledged completed nodes ("idle" and "closed") out of a workspace flow model
+ * when `showCompleted` is false, while preserving running, attention (unacknowledged finished/
+ * permission/error), and standby roster nodes.
+ */
+export function filterWorkspaceFlowModel(
+  model: WorkspaceFlowModel,
+  options: { showCompleted: boolean },
+): {
+  model: WorkspaceFlowModel;
+  hiddenCompletedCount: number;
+} {
+  if (options.showCompleted) {
+    return { model, hiddenCompletedCount: 0 };
+  }
+
+  let hiddenCompletedCount = 0;
+  const visibleBranches = model.branches.filter((branch) => {
+    if (isAcknowledgedCompletedFlowStatus(branch.status)) {
+      hiddenCompletedCount += 1;
+      return false;
+    }
+    return true;
+  });
+
+  if (model.root.sessionId && isAcknowledgedCompletedFlowStatus(model.root.status)) {
+    hiddenCompletedCount += 1;
+  }
+
+  const runningBranches = visibleBranches.filter((b) => b.status === "running").length;
+  const attentionBranches = visibleBranches.filter((b) => b.status === "attention").length;
+  const closedBranches = visibleBranches.filter((b) => b.status === "closed").length;
+
+  return {
+    model: {
+      root: {
+        ...model.root,
+        delegating: runningBranches > 0,
+        runningCount: (model.root.status === "running" ? 1 : 0) + runningBranches,
+        attentionCount: (model.root.status === "attention" ? 1 : 0) + attentionBranches,
+        closedCount: (model.root.status === "closed" ? 1 : 0) + closedBranches,
+      },
+      branches: visibleBranches,
+      hasActiveFlow:
+        model.root.status === "running" ||
+        model.root.status === "attention" ||
+        runningBranches > 0 ||
+        attentionBranches > 0,
+    },
+    hiddenCompletedCount,
+  };
 }
 
 function statusPriority(status: FlowNodeStatus): number {
   switch (status) {
     case "running":
-      return 4;
+      return 5;
     case "attention":
-      return 3;
+      return 4;
     case "idle":
+      return 3;
+    case "closed":
       return 2;
     case "standby":
+      return 1;
+  }
+}
+
+function branchDisplayPriority(status: FlowNodeStatus): number {
+  switch (status) {
+    case "running":
+      return 5;
+    case "attention":
+      return 4;
+    case "idle":
+      return 3;
+    case "standby":
+      return 2;
+    case "closed":
       return 1;
   }
 }
@@ -217,6 +300,8 @@ export function buildWorkspaceFlowModel(options: {
       activeCount: Math.max(member.activeSessionCount, matchedSessions.length),
       generation: best?.handoffGeneration ?? 1,
       pendingPermissions: best?.pendingPermissionCount ?? 0,
+      contextUtilizationPct: best?.usage?.contextUtilizationPct ?? null,
+      turnCount: best?.turnCount ?? 0,
     });
   }
 
@@ -253,11 +338,17 @@ export function buildWorkspaceFlowModel(options: {
       activeCount: session.status === "closed" ? 0 : 1,
       generation: session.handoffGeneration,
       pendingPermissions: session.pendingPermissionCount,
+      contextUtilizationPct: session.usage?.contextUtilizationPct ?? null,
+      turnCount: session.turnCount,
     });
   }
 
+  // Order branches cleanly: running -> attention -> idle -> standby roster -> closed history
+  branches.sort((a, b) => branchDisplayPriority(b.status) - branchDisplayPriority(a.status));
+
   const runningBranches = branches.filter((b) => b.status === "running").length;
   const attentionBranches = branches.filter((b) => b.status === "attention").length;
+  const closedBranches = branches.filter((b) => b.status === "closed").length;
   const rootStatus: FlowNodeStatus = rootSession
     ? classifyFlowSessionStatus(rootSession)
     : runningBranches > 0
@@ -281,6 +372,9 @@ export function buildWorkspaceFlowModel(options: {
     generation: rootSession?.handoffGeneration ?? 1,
     runningCount: (rootStatus === "running" ? 1 : 0) + runningBranches,
     attentionCount: (rootStatus === "attention" ? 1 : 0) + attentionBranches,
+    closedCount: (rootStatus === "closed" ? 1 : 0) + closedBranches,
+    contextUtilizationPct: rootSession?.usage?.contextUtilizationPct ?? null,
+    turnCount: rootSession?.turnCount ?? 0,
   };
 
   const hasActiveFlow =

@@ -7,7 +7,7 @@ import {
 } from "@getpaseo/plugin/client";
 import { Icon, Loading } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import {
   buildSessionTrees,
@@ -26,7 +26,12 @@ import {
   getSessionDashboardRpc,
 } from "../shared/rpc";
 import { useTeamForgeI18n } from "./i18n";
-import { PulsingDot, TeamFlowGraph } from "./TeamFlowGraph";
+import { PulsingDot, TeamFlowGraph, type FlowDensity } from "./TeamFlowGraph";
+import {
+  classifyFlowSessionStatus,
+  isAcknowledgedCompletedFlowStatus,
+  withAlpha,
+} from "../shared/flow-graph";
 import { ActionButton, ErrorBanner, SectionCard, SourceBadge } from "./ui-parts";
 
 type DashboardFilter = "all" | "running" | "attention" | "teamForge";
@@ -97,22 +102,67 @@ function getEventPresentation(
   }
 }
 
+/**
+ * Isolated 1-second elapsed timer leaf so running duration ticks never re-render the dashboard or flow graphs.
+ */
+const RunningElapsedLabel = memo(function RunningElapsedLabel({
+  startedAt,
+  detailed = false,
+  theme,
+}: {
+  startedAt: string;
+  detailed?: boolean;
+  theme: PluginTheme;
+}) {
+  const { t } = useTeamForgeI18n();
+  const [elapsedMs, setElapsedMs] = useState(() =>
+    Math.max(0, Date.now() - Date.parse(startedAt)),
+  );
+
+  useEffect(() => {
+    const startMs = Date.parse(startedAt);
+    if (!Number.isFinite(startMs)) return;
+    setElapsedMs(Math.max(0, Date.now() - startMs));
+    const id = setInterval(() => {
+      setElapsedMs(Math.max(0, Date.now() - startMs));
+    }, 1_000);
+    return () => clearInterval(id);
+  }, [startedAt]);
+
+  if (detailed) {
+    return (
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+        <Icon name="Clock" size={11} color={theme.colors.accent} />
+        <Text style={{ color: theme.colors.accent, fontSize: 11, fontWeight: "700" }}>
+          {t("dashboard.runningElapsed", { duration: formatDurationMs(elapsedMs) })}
+        </Text>
+      </View>
+    );
+  }
+
+  return (
+    <Text style={{ color: theme.colors.accent, fontSize: 10.5, fontWeight: "700" }}>
+      {formatDurationMs(elapsedMs)}
+    </Text>
+  );
+});
+
 interface SessionNodeCardProps {
   node: SessionTreeNode;
   theme: PluginTheme;
   compact: boolean;
-  nowMs: number;
+  density: FlowDensity;
   formatRelativeTime: (iso: string | null) => string;
   formatStatusLabel: (status: string) => string;
   onOpenAgent?: (agentId: string) => void;
   onRequestHandoff?: (agentId: string, workspaceId: string) => void;
 }
 
-function SessionNodeCard({
+const SessionNodeCard = memo(function SessionNodeCard({
   node,
   theme,
   compact,
-  nowMs,
+  density,
   formatRelativeTime,
   formatStatusLabel,
   onOpenAgent,
@@ -155,10 +205,7 @@ function SessionNodeCard({
   const isSubagentNode =
     relation === "subagent" || (Boolean(session.parentAgentId) && !session.handoffFromAgentId);
 
-  const runningElapsedMs =
-    isRunning && session.activeTurnStartedAt
-      ? Math.max(0, nowMs - Date.parse(session.activeTurnStartedAt))
-      : null;
+  const runningStartedAt = isRunning ? session.activeTurnStartedAt : null;
 
   const contextPct = session.usage?.contextUtilizationPct ?? null;
   const contextHeavy = contextPct !== null && contextPct >= 75;
@@ -188,6 +235,220 @@ function SessionNodeCard({
         : t("dashboard.roleOrchestrator");
 
   const connectorColor = relation === "handoff" ? theme.colors.accent : theme.colors.border;
+  const isSimple = density === "simple";
+
+  if (isSimple) {
+    return (
+      <View style={{ gap: 5 }}>
+        <View style={{ flexDirection: "row", alignItems: "stretch" }}>
+          {depth > 0 ? (
+            <View
+              style={{
+                width: Math.min(depth, 3) * 14,
+                flexDirection: "row",
+                justifyContent: "flex-end",
+                paddingRight: 4,
+              }}
+            >
+              <View
+                style={{
+                  width: 10,
+                  borderLeftWidth: 1.5,
+                  borderBottomWidth: 1.5,
+                  borderColor: connectorColor,
+                  borderBottomLeftRadius: 5,
+                  height: 18,
+                  marginTop: 2,
+                }}
+              />
+            </View>
+          ) : null}
+
+          <Pressable
+            disabled={!onOpenAgent}
+            onPress={() => onOpenAgent?.(session.id)}
+            style={({ pressed }) => ({
+              flex: 1,
+              backgroundColor: pressed ? theme.colors.surface2 : theme.colors.surface0,
+              borderWidth: 1,
+              borderColor:
+                session.status === "error"
+                  ? theme.colors.statusDanger
+                  : session.pendingPermissionCount > 0
+                    ? theme.colors.statusWarning
+                    : isRunning
+                      ? theme.colors.accent
+                      : theme.colors.border,
+              borderLeftWidth: 3,
+              borderLeftColor: statusColor,
+              borderRadius: 7,
+              paddingHorizontal: 9,
+              paddingVertical: 6,
+              gap: 4,
+            })}
+          >
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+              }}
+            >
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 6,
+                  flex: 1,
+                  minWidth: 0,
+                }}
+              >
+                <PulsingDot
+                  color={statusColor}
+                  size={7}
+                  active={isRunning || isAttention}
+                  ripple={isRunning}
+                />
+                <Text
+                  numberOfLines={1}
+                  style={{
+                    color: theme.colors.foreground,
+                    fontSize: 12,
+                    fontWeight: "700",
+                    flexShrink: 1,
+                  }}
+                >
+                  {session.title}
+                </Text>
+
+                <View
+                  style={{
+                    backgroundColor: isHandoffNode
+                      ? theme.colors.accent
+                      : theme.colors.surface1,
+                    borderWidth: 1,
+                    borderColor: isHandoffNode ? theme.colors.accent : theme.colors.border,
+                    borderRadius: 999,
+                    paddingHorizontal: 6,
+                    paddingVertical: 1,
+                  }}
+                >
+                  <Text
+                    style={{
+                      color: isHandoffNode
+                        ? theme.colors.accentForeground
+                        : theme.colors.foregroundMuted,
+                      fontSize: 9.5,
+                      fontWeight: "700",
+                    }}
+                  >
+                    {roleLabel}
+                  </Text>
+                </View>
+
+                {attentionLabel ? (
+                  <View
+                    style={{
+                      backgroundColor:
+                        session.status === "error"
+                          ? theme.colors.statusDanger
+                          : theme.colors.statusWarning,
+                      borderRadius: 999,
+                      paddingHorizontal: 6,
+                      paddingVertical: 1,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        color: theme.colors.accentForeground,
+                        fontSize: 9.5,
+                        fontWeight: "700",
+                      }}
+                    >
+                      {attentionLabel}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                {contextPct !== null ? (
+                  <Text
+                    style={{
+                      color: getContextBarColor(contextPct, theme),
+                      fontSize: 10.5,
+                      fontWeight: "700",
+                    }}
+                  >
+                    {contextPct}%
+                  </Text>
+                ) : null}
+                {runningStartedAt ? (
+                  <RunningElapsedLabel startedAt={runningStartedAt} theme={theme} />
+                ) : session.lastActivityAt ? (
+                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 10.5 }}>
+                    {formatRelativeTime(session.lastActivityAt)}
+                  </Text>
+                ) : null}
+                <View
+                  style={{
+                    backgroundColor: theme.colors.surface1,
+                    borderWidth: 1,
+                    borderColor: statusColor,
+                    borderRadius: 999,
+                    paddingHorizontal: 6,
+                    paddingVertical: 1,
+                  }}
+                >
+                  <Text style={{ color: statusColor, fontSize: 9.5, fontWeight: "700" }}>
+                    {formatStatusLabel(session.status)}
+                  </Text>
+                </View>
+                {onRequestHandoff &&
+                session.workspaceId &&
+                !isSubagentNode &&
+                session.status !== "closed" &&
+                contextHeavy ? (
+                  <ActionButton
+                    label={t("dashboard.handoffNow")}
+                    variant="primary"
+                    compact
+                    theme={theme}
+                    onPress={() => onRequestHandoff(session.id, session.workspaceId!)}
+                  />
+                ) : null}
+              </View>
+            </View>
+
+            {session.lastError ? (
+              <Text numberOfLines={1} style={{ color: theme.colors.statusDanger, fontSize: 10.5 }}>
+                {session.lastError}
+              </Text>
+            ) : null}
+          </Pressable>
+        </View>
+
+        {children.length > 0 ? (
+          <View style={{ gap: 5 }}>
+            {children.map((child) => (
+              <SessionNodeCard
+                key={child.session.id}
+                node={child}
+                theme={theme}
+                compact={compact}
+                density={density}
+                formatRelativeTime={formatRelativeTime}
+                formatStatusLabel={formatStatusLabel}
+                onOpenAgent={onOpenAgent}
+                onRequestHandoff={onRequestHandoff}
+              />
+            ))}
+          </View>
+        ) : null}
+      </View>
+    );
+  }
 
   return (
     <View style={{ gap: 8 }}>
@@ -386,13 +647,8 @@ function SessionNodeCard({
               </Text>
             </View>
 
-            {runningElapsedMs !== null ? (
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-                <Icon name="Clock" size={11} color={theme.colors.accent} />
-                <Text style={{ color: theme.colors.accent, fontSize: 11, fontWeight: "700" }}>
-                  {t("dashboard.runningElapsed", { duration: formatDurationMs(runningElapsedMs) })}
-                </Text>
-              </View>
+            {runningStartedAt ? (
+              <RunningElapsedLabel startedAt={runningStartedAt} detailed theme={theme} />
             ) : session.lastTurnDurationMs !== null ? (
               <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
                 {t("dashboard.lastTurnDuration", {
@@ -517,7 +773,7 @@ function SessionNodeCard({
               node={child}
               theme={theme}
               compact={compact}
-              nowMs={nowMs}
+              density={density}
               formatRelativeTime={formatRelativeTime}
               formatStatusLabel={formatStatusLabel}
               onOpenAgent={onOpenAgent}
@@ -528,7 +784,7 @@ function SessionNodeCard({
       ) : null}
     </View>
   );
-}
+});
 
 export function SessionDashboardView({
   workspaceId,
@@ -542,34 +798,52 @@ export function SessionDashboardView({
   const queryClient = useQueryClient();
   const getDashboard = useRpc(getSessionDashboardRpc);
 
+  const [activeTab, setActiveTab] = useState<"live" | "sessions" | "activity">("live");
+  const [viewDensity, setViewDensity] = useState<FlowDensity>("simple");
+  const [showCompletedInLive, setShowCompletedInLive] = useState(false);
   const [filter, setFilter] = useState<DashboardFilter>("all");
   const [selectedWorkspaceFilter, setSelectedWorkspaceFilter] = useState<string>("all");
   const [includeBackground, setIncludeBackground] = useState(true);
+  const [includeClosed, setIncludeClosed] = useState(true);
+  const [expandedClosedWs, setExpandedClosedWs] = useState<Record<string, boolean>>({});
+  const [expandedStandbyByWs, setExpandedStandbyByWs] = useState<Record<string, boolean>>({});
+  const [showAllEvents, setShowAllEvents] = useState(false);
   const [liveEvents, setLiveEvents] = useState<DashboardEvent[]>([]);
-  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const queryKey = useMemo(
-    () => ["teamForge", "dashboard", workspaceId ?? "global", includeBackground] as const,
-    [workspaceId, includeBackground],
+    () => ["teamForge", "dashboard", workspaceId ?? "global", includeBackground, includeClosed] as const,
+    [workspaceId, includeBackground, includeClosed],
+  );
+
+  // Memoized filter objects so useAgents subscriptions remain stable across renders
+  const allAgentsFilter = useMemo(
+    () => (workspaceId ? { where: (a: { workspaceId?: string | null }) => a.workspaceId === workspaceId } : undefined),
+    [workspaceId],
+  );
+  const runningAgentsFilter = useMemo(
+    () => ({
+      where: (a: { workspaceId?: string | null; status: string }) =>
+        (!workspaceId || a.workspaceId === workspaceId) &&
+        (a.status === "running" || a.status === "initializing"),
+    }),
+    [workspaceId],
+  );
+  const attentionAgentsFilter = useMemo(
+    () => ({
+      where: (a: { workspaceId?: string | null; status: string; requiresAttention?: boolean }) =>
+        (!workspaceId || a.workspaceId === workspaceId) &&
+        a.status !== "closed" &&
+        (Boolean(a.requiresAttention) || a.status === "error"),
+    }),
+    [workspaceId],
   );
 
   // Reactive Paseo client agent counts so state transitions trigger immediate snapshot refreshes
-  const liveAllRefs = useAgents(
-    workspaceId ? { where: (a) => a.workspaceId === workspaceId } : undefined,
-  );
-  const liveRunningRefs = useAgents({
-    where: (a) =>
-      (!workspaceId || a.workspaceId === workspaceId) &&
-      (a.status === "running" || a.status === "initializing"),
-  });
-  const liveAttentionRefs = useAgents({
-    where: (a) =>
-      (!workspaceId || a.workspaceId === workspaceId) &&
-      a.status !== "closed" &&
-      (a.requiresAttention || a.status === "error"),
-  });
+  const liveAllRefs = useAgents(allAgentsFilter);
+  const liveRunningRefs = useAgents(runningAgentsFilter);
+  const liveAttentionRefs = useAgents(attentionAgentsFilter);
 
   const scheduleRefetch = useCallback(() => {
     if (refreshTimerRef.current) return;
@@ -617,7 +891,7 @@ export function SessionDashboardView({
     queryFn: () =>
       getDashboard({
         ...(workspaceId ? { workspaceId } : {}),
-        includeClosed: true,
+        includeClosed,
         includeBackground,
       }),
     refetchInterval: streamState.status === "live" ? 12_000 : 4_000,
@@ -634,17 +908,6 @@ export function SessionDashboardView({
   }, [clientSig, scheduleRefetch]);
 
   const sessions = dashboardQuery.data?.sessions ?? [];
-
-  // Tick every 1 second only while at least one session is actively running
-  const hasRunningSessions =
-    liveRunningRefs.length > 0 ||
-    sessions.some((s) => s.status === "running" || s.status === "initializing");
-
-  useEffect(() => {
-    if (!hasRunningSessions) return;
-    const id = setInterval(() => setNowMs(Date.now()), 1_000);
-    return () => clearInterval(id);
-  }, [hasRunningSessions]);
 
   // Merge streamed live events with snapshot events, deduplicated by id
   const mergedEvents = useMemo<DashboardEvent[]>(() => {
@@ -784,6 +1047,32 @@ export function SessionDashboardView({
       });
     }
 
+    // Sort workspaces by urgency: attention > running > active sessions > name
+    groups.sort((a, b) => {
+      const aAttn = a.sessions.filter(
+        (s) =>
+          s.status !== "closed" &&
+          (s.requiresAttention || s.pendingPermissionCount > 0 || s.status === "error"),
+      ).length;
+      const bAttn = b.sessions.filter(
+        (s) =>
+          s.status !== "closed" &&
+          (s.requiresAttention || s.pendingPermissionCount > 0 || s.status === "error"),
+      ).length;
+      if (bAttn !== aAttn) return bAttn - aAttn;
+
+      const aRun = a.sessions.filter(
+        (s) => s.status === "running" || s.status === "initializing",
+      ).length;
+      const bRun = b.sessions.filter(
+        (s) => s.status === "running" || s.status === "initializing",
+      ).length;
+      if (bRun !== aRun) return bRun - aRun;
+
+      if (b.sessions.length !== a.sessions.length) return b.sessions.length - a.sessions.length;
+      return (a.workspace?.name ?? "").localeCompare(b.workspace?.name ?? "");
+    });
+
     return groups;
   }, [
     dashboardQuery.data?.workspaces,
@@ -793,12 +1082,90 @@ export function SessionDashboardView({
     filter,
   ]);
 
+  const urgentAttentionSessions = useMemo(
+    () =>
+      sessions.filter(
+        (s) =>
+          s.status !== "closed" &&
+          (s.pendingPermissionCount > 0 || s.status === "error" || s.requiresAttention),
+      ),
+    [sessions],
+  );
+
+  const { activeGroups, closedGroups, standbyGroups } = useMemo(() => {
+    if (workspaceId || selectedWorkspaceFilter !== "all") {
+      return {
+        activeGroups: workspaceGroups,
+        closedGroups: [] as typeof workspaceGroups,
+        standbyGroups: [] as typeof workspaceGroups,
+      };
+    }
+    const active: typeof workspaceGroups = [];
+    const closed: typeof workspaceGroups = [];
+    const standby: typeof workspaceGroups = [];
+    for (const g of workspaceGroups) {
+      const hasOpenSession = g.sessions.some((s) => s.status !== "closed");
+      if (hasOpenSession) {
+        active.push(g);
+      } else if (g.sessions.length > 0) {
+        closed.push(g);
+      } else {
+        standby.push(g);
+      }
+    }
+    return { activeGroups: active, closedGroups: closed, standbyGroups: standby };
+  }, [workspaceGroups, workspaceId, selectedWorkspaceFilter]);
+
+  // Live per-session sets from useAgents() for 0ms completed/acknowledged filtering in Live Flow
+  const liveStatusSets = useMemo(
+    () => ({
+      all: new Set(liveAllRefs.map((r) => r.id)),
+      running: new Set(liveRunningRefs.map((r) => r.id)),
+      attention: new Set(liveAttentionRefs.map((r) => r.id)),
+    }),
+    [liveAllRefs, liveRunningRefs, liveAttentionRefs],
+  );
+
+  const { liveActiveGroups, liveCompletedSessionCount } = useMemo(() => {
+    let completedCount = 0;
+    const groupsWithLiveWork: typeof workspaceGroups = [];
+
+    for (const g of workspaceGroups) {
+      let hasRunningOrAttention = false;
+      for (const s of g.sessions) {
+        const effectiveStatus = liveStatusSets.running.has(s.id)
+          ? "running"
+          : liveStatusSets.attention.has(s.id)
+            ? "attention"
+            : liveStatusSets.all.has(s.id)
+              ? s.status === "closed"
+                ? "closed"
+                : "idle"
+              : classifyFlowSessionStatus(s);
+
+        if (isAcknowledgedCompletedFlowStatus(effectiveStatus)) {
+          completedCount += 1;
+        } else if (effectiveStatus === "running" || effectiveStatus === "attention") {
+          hasRunningOrAttention = true;
+        }
+      }
+      if (hasRunningOrAttention) {
+        groupsWithLiveWork.push(g);
+      }
+    }
+
+    return {
+      liveActiveGroups: groupsWithLiveWork,
+      liveCompletedSessionCount: completedCount,
+    };
+  }, [workspaceGroups, liveStatusSets]);
+
   const formatRelativeTime = useCallback(
     (iso: string | null): string => {
       if (!iso) return "";
       const parsed = Date.parse(iso);
       if (!Number.isFinite(parsed)) return "";
-      const diffSec = Math.max(0, Math.floor((nowMs - parsed) / 1000));
+      const diffSec = Math.max(0, Math.floor((Date.now() - parsed) / 1000));
       if (diffSec < 10) return t("dashboard.justNow");
       if (diffSec < 60) return t("dashboard.secondsAgo", { count: diffSec });
       const diffMin = Math.floor(diffSec / 60);
@@ -807,7 +1174,7 @@ export function SessionDashboardView({
       if (diffHour < 24) return t("dashboard.hoursAgo", { count: diffHour });
       return t("dashboard.daysAgo", { count: Math.floor(diffHour / 24) });
     },
-    [nowMs, t],
+    [t],
   );
 
   const formatStatusLabel = useCallback(
@@ -851,6 +1218,8 @@ export function SessionDashboardView({
         ? t("dashboard.streamConnecting")
         : t("dashboard.streamOffline");
 
+  const visibleEvents = showAllEvents ? mergedEvents.slice(0, 45) : mergedEvents.slice(0, 20);
+
   const renderActivityFeed = () => (
     <SectionCard
       title={t("dashboard.activityFeedTitle")}
@@ -875,8 +1244,8 @@ export function SessionDashboardView({
           {t("dashboard.noEventsYet")}
         </Text>
       ) : (
-        <View style={{ gap: 8 }}>
-          {mergedEvents.slice(0, 25).map((evt) => {
+        <View style={{ gap: 6 }}>
+          {visibleEvents.map((evt) => {
             const pres = getEventPresentation(evt.kind, theme);
             return (
               <Pressable
@@ -889,8 +1258,8 @@ export function SessionDashboardView({
                   borderLeftWidth: 3,
                   borderLeftColor: pres.color,
                   borderRadius: 7,
-                  paddingHorizontal: 10,
-                  paddingVertical: 8,
+                  paddingHorizontal: 11,
+                  paddingVertical: 7,
                   opacity: pressed && onOpenAgent ? 0.8 : 1,
                   gap: 3,
                 })}
@@ -900,10 +1269,10 @@ export function SessionDashboardView({
                     flexDirection: "row",
                     alignItems: "center",
                     justifyContent: "space-between",
-                    gap: 6,
+                    gap: 8,
                   }}
                 >
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1 }}>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1, minWidth: 0 }}>
                     <Icon name={pres.icon} size={13} color={pres.color} />
                     <Text
                       numberOfLines={1}
@@ -911,43 +1280,28 @@ export function SessionDashboardView({
                         color: theme.colors.foreground,
                         fontSize: 12,
                         fontWeight: "700",
-                        flexShrink: 1,
+                        flexShrink: 0,
                       }}
                     >
                       {t(pres.labelKey as never)}
                     </Text>
-                  </View>
-                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 10 }}>
-                    {formatClockTime(evt.timestamp)}
-                  </Text>
-                </View>
-
-                <View
-                  style={{
-                    flexDirection: "row",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 6,
-                  }}
-                >
-                  <Text
-                    numberOfLines={1}
-                    style={{ color: theme.colors.foregroundMuted, fontSize: 11, flexShrink: 1 }}
-                  >
-                    {evt.agentTitle ?? evt.agentId.slice(0, 8)}
-                    {evt.teamName ? ` • ${evt.teamName}` : ""}
-                  </Text>
-                  {evt.durationMs !== null ? (
                     <Text
+                      numberOfLines={1}
                       style={{
                         color: theme.colors.foregroundMuted,
-                        fontSize: 10,
-                        fontWeight: "600",
+                        fontSize: 11.5,
+                        flexShrink: 1,
                       }}
                     >
-                      {formatDurationMs(evt.durationMs)}
+                      · {evt.agentTitle ?? evt.agentId.slice(0, 8)}
+                      {evt.teamName ? ` (${evt.teamName})` : ""}
                     </Text>
-                  ) : null}
+                  </View>
+                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 10.5, flexShrink: 0 }}>
+                    {evt.durationMs !== null
+                      ? `${formatDurationMs(evt.durationMs)} · ${formatClockTime(evt.timestamp)}`
+                      : formatClockTime(evt.timestamp)}
+                  </Text>
                 </View>
 
                 {evt.detail ? (
@@ -958,6 +1312,23 @@ export function SessionDashboardView({
               </Pressable>
             );
           })}
+
+          {mergedEvents.length > 20 ? (
+            <Pressable
+              onPress={() => setShowAllEvents((prev) => !prev)}
+              style={{
+                alignSelf: "flex-start",
+                paddingVertical: 4,
+                paddingHorizontal: 6,
+              }}
+            >
+              <Text style={{ color: theme.colors.accent, fontSize: 11.5, fontWeight: "700" }}>
+                {showAllEvents
+                  ? t("dashboard.showFewerEvents")
+                  : t("dashboard.showMoreEvents", { count: Math.min(45, mergedEvents.length) - 20 })}
+              </Text>
+            </Pressable>
+          ) : null}
         </View>
       )}
     </SectionCard>
@@ -984,16 +1355,435 @@ export function SessionDashboardView({
       color: theme.colors.statusSuccess,
       label: t("dashboard.statusIdle"),
     },
-    {
-      key: "closed",
-      count: liveSummary.closedSessions,
-      color: theme.colors.border,
-      label: t("dashboard.statusClosed"),
-    },
+    ...(includeClosed
+      ? [
+          {
+            key: "closed",
+            count: liveSummary.closedSessions,
+            color: theme.colors.border,
+            label: t("dashboard.statusClosed"),
+          },
+        ]
+      : []),
   ];
 
+  const renderWorkspaceHeaderTrailing = (ws: DashboardWorkspaceSummary | null) => (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
+        flexWrap: "wrap",
+      }}
+    >
+      {ws?.branch ? (
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 4,
+            backgroundColor: theme.colors.surface0,
+            borderWidth: 1,
+            borderColor: theme.colors.border,
+            borderRadius: 6,
+            paddingHorizontal: 7,
+            paddingVertical: 3,
+          }}
+        >
+          <Icon name="GitBranch" size={11} color={theme.colors.foregroundMuted} />
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+            {ws.branch}
+          </Text>
+        </View>
+      ) : null}
+      {ws?.handoffEnabled ? (
+        <SourceBadge label={t("handoff.badgeOn")} variant="local" theme={theme} />
+      ) : null}
+      {!workspaceId && ws && onOpenWorkspace ? (
+        <ActionButton
+          label={t("dashboard.openWorkspace")}
+          compact
+          theme={theme}
+          onPress={() => onOpenWorkspace(ws.workspaceId)}
+        />
+      ) : null}
+    </View>
+  );
+
+  /** Full-width Live Dynamic Flow card for Tab 1 (실시간 현황) */
+  const renderLiveFlowWorkspaceCard = (group: (typeof workspaceGroups)[number]) => {
+    const ws = group.workspace;
+    const wsKey = ws?.workspaceId ?? "unassigned";
+    const title = ws ? ws.name : t("dashboard.unassignedWorkspace");
+    const subtitle = ws?.teamName
+      ? `${ws.teamName}${ws.orchestratorProvider && ws.orchestratorModel ? ` • ${ws.orchestratorProvider}/${ws.orchestratorModel}` : ""}`
+      : t("dashboard.noTeamConfigured");
+
+    return (
+      <SectionCard
+        key={wsKey}
+        title={title}
+        subtitle={subtitle}
+        trailing={renderWorkspaceHeaderTrailing(ws)}
+        theme={theme}
+      >
+        <TeamFlowGraph
+          workspace={ws}
+          sessions={group.sessions}
+          trees={group.trees}
+          theme={theme}
+          compact={compact}
+          density={viewDensity}
+          showCompleted={showCompletedInLive}
+          onOpenAgent={onOpenAgent}
+        />
+      </SectionCard>
+    );
+  };
+
+  /** Full-width Organized Session Summary card for Tab 2 (세션 정리), cleanly splitting Active vs Closed */
+  const renderSessionSummaryWorkspaceCard = (group: (typeof workspaceGroups)[number]) => {
+    const ws = group.workspace;
+    const wsKey = ws?.workspaceId ?? "unassigned";
+    const title = ws ? ws.name : t("dashboard.unassignedWorkspace");
+    const subtitle = ws?.teamName
+      ? `${ws.teamName}${ws.orchestratorProvider && ws.orchestratorModel ? ` • ${ws.orchestratorProvider}/${ws.orchestratorModel}` : ""}`
+      : t("dashboard.noTeamConfigured");
+
+    const activeSessions = group.sessions.filter((s) => s.status !== "closed");
+    const closedSessions = group.sessions.filter((s) => s.status === "closed");
+    const activeTrees = buildSessionTrees(activeSessions);
+    const closedTrees = buildSessionTrees(closedSessions);
+
+    return (
+      <SectionCard
+        key={wsKey}
+        title={title}
+        subtitle={subtitle}
+        trailing={renderWorkspaceHeaderTrailing(ws)}
+        theme={theme}
+      >
+        {group.sessions.length === 0 ? (
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+            {t("dashboard.noSessionsHint")}
+          </Text>
+        ) : (
+          <View style={{ gap: 12 }}>
+            {activeTrees.length > 0 ? (
+              <View style={{ gap: 8 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                  <View
+                    style={{
+                      width: 7,
+                      height: 7,
+                      borderRadius: 4,
+                      backgroundColor: theme.colors.statusSuccess,
+                    }}
+                  />
+                  <Text
+                    style={{
+                      color: theme.colors.foreground,
+                      fontSize: 11.5,
+                      fontWeight: "700",
+                    }}
+                  >
+                    {t("dashboard.activeSessionsSection", { count: activeSessions.length })}
+                  </Text>
+                </View>
+
+                <View style={{ gap: viewDensity === "simple" ? 5 : 8 }}>
+                  {activeTrees.map((rootNode) => (
+                    <SessionNodeCard
+                      key={rootNode.session.id}
+                      node={rootNode}
+                      theme={theme}
+                      compact={compact}
+                      density={viewDensity}
+                      formatRelativeTime={formatRelativeTime}
+                      formatStatusLabel={formatStatusLabel}
+                      onOpenAgent={onOpenAgent}
+                      onRequestHandoff={onRequestHandoff}
+                    />
+                  ))}
+                </View>
+              </View>
+            ) : null}
+
+            {closedTrees.length > 0 ? (
+              <View
+                style={{
+                  gap: viewDensity === "simple" ? 5 : 8,
+                  paddingTop: activeTrees.length > 0 ? 10 : 0,
+                  borderTopWidth: activeTrees.length > 0 ? 1 : 0,
+                  borderTopColor: theme.colors.border,
+                }}
+              >
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                  <View
+                    style={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: 1,
+                      backgroundColor: theme.colors.foregroundMuted,
+                    }}
+                  />
+                  <Text
+                    style={{
+                      color: theme.colors.foregroundMuted,
+                      fontSize: 11.5,
+                      fontWeight: "700",
+                    }}
+                  >
+                    {t("dashboard.closedSessionsSection", { count: closedSessions.length })}
+                  </Text>
+                </View>
+
+                <View style={{ gap: viewDensity === "simple" ? 5 : 8, opacity: 0.78 }}>
+                  {closedTrees.map((rootNode) => (
+                    <SessionNodeCard
+                      key={rootNode.session.id}
+                      node={rootNode}
+                      theme={theme}
+                      compact={compact}
+                      density={viewDensity}
+                      formatRelativeTime={formatRelativeTime}
+                      formatStatusLabel={formatStatusLabel}
+                      onOpenAgent={onOpenAgent}
+                      onRequestHandoff={onRequestHandoff}
+                    />
+                  ))}
+                </View>
+              </View>
+            ) : null}
+          </View>
+        )}
+      </SectionCard>
+    );
+  };
+
+  const renderCollapsibleSecondaryGroups = (mode: "live" | "sessions") => (
+    <>
+      {/* Closed-Only Workspaces Section (distinct from active & standby) */}
+      {closedGroups.length > 0 ? (
+        <View style={{ gap: 8 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 2 }}>
+            <View
+              style={{
+                width: 6,
+                height: 6,
+                borderRadius: 1,
+                backgroundColor: theme.colors.foregroundMuted,
+              }}
+            />
+            <Text
+              style={{
+                color: theme.colors.foregroundMuted,
+                fontSize: 11,
+                fontWeight: "700",
+                textTransform: "uppercase",
+                letterSpacing: 0.4,
+              }}
+            >
+              {t("dashboard.closedWorkspacesTitle", { count: closedGroups.length })}
+            </Text>
+          </View>
+
+          {closedGroups.map((group) => {
+            const ws = group.workspace;
+            const wsKey = ws?.workspaceId ?? "unassigned";
+            const isOpen = Boolean(expandedClosedWs[wsKey]);
+
+            if (isOpen) {
+              return (
+                <View key={wsKey} style={{ gap: 4 }}>
+                  <Pressable
+                    onPress={() =>
+                      setExpandedClosedWs((prev) => ({ ...prev, [wsKey]: false }))
+                    }
+                    style={{ alignSelf: "flex-end", paddingHorizontal: 4 }}
+                  >
+                    <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "600" }}>
+                      {t("dashboard.showFewerEvents")} ▴
+                    </Text>
+                  </Pressable>
+                  {mode === "live"
+                    ? renderLiveFlowWorkspaceCard(group)
+                    : renderSessionSummaryWorkspaceCard(group)}
+                </View>
+              );
+            }
+
+            return (
+              <Pressable
+                key={wsKey}
+                onPress={() =>
+                  setExpandedClosedWs((prev) => ({ ...prev, [wsKey]: true }))
+                }
+                style={({ pressed }) => ({
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  backgroundColor: theme.colors.surface1,
+                  borderWidth: 1,
+                  borderLeftWidth: 3,
+                  borderLeftColor: theme.colors.foregroundMuted,
+                  borderColor: theme.colors.border,
+                  borderRadius: 9,
+                  paddingHorizontal: 12,
+                  paddingVertical: 9,
+                  opacity: pressed ? 0.85 : 0.78,
+                })}
+              >
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1, minWidth: 0 }}>
+                  <Icon name="ChevronRight" size={14} color={theme.colors.foregroundMuted} />
+                  <Text
+                    numberOfLines={1}
+                    style={{ color: theme.colors.foreground, fontSize: 12.5, fontWeight: "700" }}
+                  >
+                    {ws?.name ?? t("dashboard.unassignedWorkspace")}
+                  </Text>
+                  {ws?.teamName ? (
+                    <Text
+                      numberOfLines={1}
+                      style={{ color: theme.colors.foregroundMuted, fontSize: 11.5, flexShrink: 1 }}
+                    >
+                      · {ws.teamName}
+                    </Text>
+                  ) : null}
+                </View>
+
+                <View
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 4,
+                    backgroundColor: theme.colors.surface2,
+                    borderWidth: 1,
+                    borderColor: theme.colors.border,
+                    borderRadius: 999,
+                    paddingHorizontal: 8,
+                    paddingVertical: 2,
+                  }}
+                >
+                  <View
+                    style={{
+                      width: 5,
+                      height: 5,
+                      borderRadius: 1,
+                      backgroundColor: theme.colors.foregroundMuted,
+                    }}
+                  />
+                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 10.5, fontWeight: "700" }}>
+                    {t("dashboard.statusClosed")} {group.sessions.length}
+                  </Text>
+                </View>
+              </Pressable>
+            );
+          })}
+        </View>
+      ) : null}
+
+      {/* Compact Standby Workspaces Section */}
+      {standbyGroups.length > 0 ? (
+        <View style={{ gap: 8 }}>
+          <Text
+            style={{
+              color: theme.colors.foregroundMuted,
+              fontSize: 11,
+              fontWeight: "700",
+              textTransform: "uppercase",
+              letterSpacing: 0.4,
+              paddingHorizontal: 2,
+            }}
+          >
+            {t("dashboard.standbyWorkspacesTitle", { count: standbyGroups.length })}
+          </Text>
+
+          {standbyGroups.map((group) => {
+            const ws = group.workspace;
+            const wsKey = ws?.workspaceId ?? "unassigned";
+            const isOpen = Boolean(expandedStandbyByWs[wsKey]);
+
+            if (isOpen) {
+              return (
+                <View key={wsKey} style={{ gap: 4 }}>
+                  <Pressable
+                    onPress={() =>
+                      setExpandedStandbyByWs((prev) => ({ ...prev, [wsKey]: false }))
+                    }
+                    style={{ alignSelf: "flex-end", paddingHorizontal: 4 }}
+                  >
+                    <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "600" }}>
+                      {t("dashboard.showFewerEvents")} ▴
+                    </Text>
+                  </Pressable>
+                  {mode === "live"
+                    ? renderLiveFlowWorkspaceCard(group)
+                    : renderSessionSummaryWorkspaceCard(group)}
+                </View>
+              );
+            }
+
+            return (
+              <Pressable
+                key={wsKey}
+                onPress={() =>
+                  setExpandedStandbyByWs((prev) => ({ ...prev, [wsKey]: true }))
+                }
+                style={({ pressed }) => ({
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  backgroundColor: theme.colors.surface1,
+                  borderWidth: 1,
+                  borderStyle: "dashed",
+                  borderColor: theme.colors.border,
+                  borderRadius: 9,
+                  paddingHorizontal: 12,
+                  paddingVertical: 9,
+                  opacity: pressed ? 0.85 : 0.72,
+                })}
+              >
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1, minWidth: 0 }}>
+                  <Icon name="ChevronRight" size={14} color={theme.colors.foregroundMuted} />
+                  <Text
+                    numberOfLines={1}
+                    style={{ color: theme.colors.foreground, fontSize: 12.5, fontWeight: "700" }}
+                  >
+                    {ws?.name ?? t("dashboard.unassignedWorkspace")}
+                  </Text>
+                  {ws?.teamName ? (
+                    <Text
+                      numberOfLines={1}
+                      style={{ color: theme.colors.foregroundMuted, fontSize: 11.5, flexShrink: 1 }}
+                    >
+                      · {ws.teamName}
+                    </Text>
+                  ) : null}
+                </View>
+
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                  {ws && ws.roster.length > 0 ? (
+                    <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+                      {ws.roster.length}
+                    </Text>
+                  ) : null}
+                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "600" }}>
+                    {t("dashboard.rosterStandby")}
+                  </Text>
+                </View>
+              </Pressable>
+            );
+          })}
+        </View>
+      ) : null}
+    </>
+  );
+
   return (
-    <View style={{ gap: 14 }}>
+    <View style={{ gap: 12 }}>
       {dashboardQuery.error ? (
         <ErrorBanner
           message={
@@ -1005,366 +1795,223 @@ export function SessionDashboardView({
         />
       ) : null}
 
-      {/* Live Status & Filter Toolbar */}
+      {/* Unified Compact Live Ops Summary & Filter Bar */}
       <View
         style={{
-          flexDirection: "row",
-          flexWrap: "wrap",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 8,
+          backgroundColor: theme.colors.surface1,
+          borderWidth: 1,
+          borderColor: theme.colors.border,
+          borderRadius: 11,
+          padding: compact ? 10 : 12,
+          gap: 10,
         }}
       >
-        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-          {/* Stream Status Chip */}
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 6,
-              backgroundColor: theme.colors.surface1,
-              borderWidth: 1,
-              borderColor: streamColor,
-              borderRadius: 999,
-              paddingHorizontal: 10,
-              paddingVertical: 4,
-            }}
-          >
-            <PulsingDot
-              color={streamColor}
-              size={7}
-              active={streamState.status === "live"}
-              ripple
-            />
-            <Text style={{ color: streamColor, fontSize: 11, fontWeight: "700" }}>
-              {streamLabel}
-            </Text>
-          </View>
-
-          {(
-            [
-              { id: "all", label: t("dashboard.filterAll", { count: liveSummary.totalSessions }) },
-              {
-                id: "running",
-                label: t("dashboard.filterRunning", { count: liveSummary.runningSessions }),
-              },
-              {
-                id: "attention",
-                label: t("dashboard.filterAttention", { count: liveSummary.attentionSessions }),
-              },
-              {
-                id: "teamForge",
-                label: t("dashboard.filterTeamForge", { count: liveSummary.teamForgeSessions }),
-              },
-            ] as const
-          ).map((item) => {
-            const active = filter === item.id;
-            return (
-              <Pressable
-                key={item.id}
-                onPress={() => setFilter(item.id)}
-                style={{
-                  backgroundColor: active ? theme.colors.accent : theme.colors.surface1,
-                  borderWidth: 1,
-                  borderColor: active ? theme.colors.accent : theme.colors.border,
-                  borderRadius: 999,
-                  paddingHorizontal: 10,
-                  paddingVertical: 4,
-                }}
-              >
-                <Text
-                  style={{
-                    color: active ? theme.colors.accentForeground : theme.colors.foreground,
-                    fontSize: 11,
-                    fontWeight: "600",
-                  }}
-                >
-                  {item.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-          <ActionButton
-            label={
-              includeBackground ? t("dashboard.hideBackground") : t("dashboard.showBackground")
-            }
-            compact
-            theme={theme}
-            onPress={() => setIncludeBackground((prev) => !prev)}
-          />
-          <ActionButton
-            label={dashboardQuery.isFetching ? t("common.refreshing") : t("common.refresh")}
-            compact
-            theme={theme}
-            onPress={() => void dashboardQuery.refetch()}
-          />
-        </View>
-      </View>
-
-      {/* Workspace Selector Pills in Global Multi-Workspace Mode */}
-      {!workspaceId && workspacesList.length > 1 ? (
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          <Pressable
-            onPress={() => setSelectedWorkspaceFilter("all")}
-            style={{
-              backgroundColor:
-                selectedWorkspaceFilter === "all" ? theme.colors.surface2 : theme.colors.surface0,
-              borderWidth: 1,
-              borderColor:
-                selectedWorkspaceFilter === "all" ? theme.colors.accent : theme.colors.border,
-              borderRadius: 7,
-              paddingHorizontal: 10,
-              paddingVertical: 5,
-            }}
-          >
-            <Text style={{ color: theme.colors.foreground, fontSize: 11, fontWeight: "600" }}>
-              {t("dashboard.allWorkspaces")}
-            </Text>
-          </Pressable>
-          {workspacesList.map((ws) => {
-            const active = selectedWorkspaceFilter === ws.workspaceId;
-            return (
-              <Pressable
-                key={ws.workspaceId}
-                onPress={() => setSelectedWorkspaceFilter(ws.workspaceId)}
-                style={{
-                  backgroundColor: active ? theme.colors.surface2 : theme.colors.surface0,
-                  borderWidth: 1,
-                  borderColor: active ? theme.colors.accent : theme.colors.border,
-                  borderRadius: 7,
-                  paddingHorizontal: 10,
-                  paddingVertical: 5,
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 6,
-                }}
-              >
-                <Text style={{ color: theme.colors.foreground, fontSize: 11, fontWeight: "600" }}>
-                  {ws.name}
-                </Text>
-                {ws.runningCount > 0 ? (
-                  <View
-                    style={{
-                      width: 6,
-                      height: 6,
-                      borderRadius: 3,
-                      backgroundColor: theme.colors.accent,
-                    }}
-                  />
-                ) : null}
-              </Pressable>
-            );
-          })}
-        </View>
-      ) : null}
-
-      {/* Visual KPI Strip */}
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
-        {/* Running KPI */}
+        {/* Row 1: Live pulse + compact inline KPI counters */}
         <View
           style={{
-            flex: 1,
-            minWidth: compact ? "46%" : 155,
-            backgroundColor: theme.colors.surface1,
-            borderWidth: 1,
-            borderColor:
-              liveSummary.runningSessions > 0 ? theme.colors.accent : theme.colors.border,
-            borderTopWidth: 3,
-            borderTopColor: theme.colors.accent,
-            borderRadius: 10,
-            padding: 12,
-            gap: 4,
-          }}
-        >
-          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "600" }}>
-              {t("dashboard.kpiRunning")}
-            </Text>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-              {liveSummary.runningSessions > 0 ? (
-                <PulsingDot color={theme.colors.accent} size={7} active ripple />
-              ) : null}
-              <Icon name="Activity" size={14} color={theme.colors.accent} />
-            </View>
-          </View>
-          <Text style={{ color: theme.colors.foreground, fontSize: 24, fontWeight: "800" }}>
-            {liveSummary.runningSessions}
-          </Text>
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-            {!workspaceId
-              ? t("dashboard.kpiWorkspaces", { count: liveSummary.activeWorkspaces })
-              : t("dashboard.filterTeamForge", { count: liveSummary.teamForgeSessions })}
-          </Text>
-        </View>
-
-        {/* Attention KPI */}
-        <View
-          style={{
-            flex: 1,
-            minWidth: compact ? "46%" : 155,
-            backgroundColor: theme.colors.surface1,
-            borderWidth: 1,
-            borderColor:
-              liveSummary.attentionSessions > 0 ? theme.colors.statusWarning : theme.colors.border,
-            borderTopWidth: 3,
-            borderTopColor:
-              liveSummary.errorSessions > 0
-                ? theme.colors.statusDanger
-                : theme.colors.statusWarning,
-            borderRadius: 10,
-            padding: 12,
-            gap: 4,
-          }}
-        >
-          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "600" }}>
-              {t("dashboard.kpiAttention")}
-            </Text>
-            <Icon
-              name="AlertTriangle"
-              size={14}
-              color={
-                liveSummary.errorSessions > 0
-                  ? theme.colors.statusDanger
-                  : theme.colors.statusWarning
-              }
-            />
-          </View>
-          <Text
-            style={{
-              color:
-                liveSummary.attentionSessions > 0
-                  ? theme.colors.statusWarning
-                  : theme.colors.foreground,
-              fontSize: 24,
-              fontWeight: "800",
-            }}
-          >
-            {liveSummary.attentionSessions}
-          </Text>
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-            {t("dashboard.statusError")}: {liveSummary.errorSessions}
-          </Text>
-        </View>
-
-        {/* Active Sessions & Subagents KPI */}
-        <View
-          style={{
-            flex: 1,
-            minWidth: compact ? "46%" : 155,
-            backgroundColor: theme.colors.surface1,
-            borderWidth: 1,
-            borderColor: theme.colors.border,
-            borderTopWidth: 3,
-            borderTopColor: theme.colors.statusSuccess,
-            borderRadius: 10,
-            padding: 12,
-            gap: 4,
-          }}
-        >
-          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "600" }}>
-              {t("dashboard.kpiSessions")}
-            </Text>
-            <Icon name="Users" size={14} color={theme.colors.statusSuccess} />
-          </View>
-          <Text style={{ color: theme.colors.foreground, fontSize: 24, fontWeight: "800" }}>
-            {liveSummary.totalSessions}
-          </Text>
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-            {t("dashboard.kpiSubagents", { count: liveSummary.subagentSessions })}
-          </Text>
-        </View>
-
-        {/* Turns & Handoffs KPI */}
-        <View
-          style={{
-            flex: 1,
-            minWidth: compact ? "46%" : 155,
-            backgroundColor: theme.colors.surface1,
-            borderWidth: 1,
-            borderColor: theme.colors.border,
-            borderTopWidth: 3,
-            borderTopColor: theme.colors.foregroundMuted,
-            borderRadius: 10,
-            padding: 12,
-            gap: 4,
-          }}
-        >
-          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "600" }}>
-              {t("dashboard.kpiTurns")}
-            </Text>
-            <Icon name="ArrowRightLeft" size={14} color={theme.colors.foregroundMuted} />
-          </View>
-          <Text style={{ color: theme.colors.foreground, fontSize: 24, fontWeight: "800" }}>
-            {liveSummary.totalTurns}
-          </Text>
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-            {t("dashboard.kpiHandoffs", { count: liveSummary.handoffChains })}
-          </Text>
-        </View>
-
-        {/* Tokens / Cost KPI */}
-        {liveSummary.totalTokens > 0 || liveSummary.totalCostUsd > 0 ? (
-          <View
-            style={{
-              flex: 1,
-              minWidth: compact ? "46%" : 155,
-              backgroundColor: theme.colors.surface1,
-              borderWidth: 1,
-              borderColor: theme.colors.border,
-              borderTopWidth: 3,
-              borderTopColor: theme.colors.accent,
-              borderRadius: 10,
-              padding: 12,
-              gap: 4,
-            }}
-          >
-            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "600" }}>
-                {t("dashboard.kpiTokens")}
-              </Text>
-              <Icon name="Cpu" size={14} color={theme.colors.accent} />
-            </View>
-            <Text style={{ color: theme.colors.foreground, fontSize: 22, fontWeight: "800" }}>
-              {formatCompactTokens(liveSummary.totalTokens)}
-            </Text>
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-              {liveSummary.totalCostUsd > 0 ? formatCostUsd(liveSummary.totalCostUsd) : "—"}
-            </Text>
-          </View>
-        ) : null}
-      </View>
-
-      {/* Segmented Visual Status Health Bar */}
-      {liveSummary.totalSessions > 0 ? (
-        <View
-          style={{
-            backgroundColor: theme.colors.surface1,
-            borderWidth: 1,
-            borderColor: theme.colors.border,
-            borderRadius: 10,
-            padding: 12,
+            flexDirection: "row",
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "space-between",
             gap: 8,
           }}
         >
-          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "700" }}>
-              {t("dashboard.distributionTitle")}
-            </Text>
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-              {liveSummary.totalSessions}
-            </Text>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+            {/* Live stream badge */}
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 6,
+                backgroundColor: withAlpha(streamColor, 0.12),
+                borderWidth: 1,
+                borderColor: withAlpha(streamColor, 0.45),
+                borderRadius: 999,
+                paddingHorizontal: 9,
+                paddingVertical: 4,
+              }}
+            >
+              <PulsingDot
+                color={streamColor}
+                size={7}
+                active={streamState.status === "live"}
+                ripple
+              />
+              <Text style={{ color: streamColor, fontSize: 11, fontWeight: "700" }}>
+                {streamLabel}
+              </Text>
+            </View>
+
+            {/* Compact Running KPI */}
+            <Pressable
+              onPress={() => setFilter((prev) => (prev === "running" ? "all" : "running"))}
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 6,
+                backgroundColor:
+                  liveSummary.runningSessions > 0
+                    ? withAlpha(theme.colors.accent, 0.14)
+                    : theme.colors.surface0,
+                borderWidth: 1,
+                borderColor:
+                  filter === "running" || liveSummary.runningSessions > 0
+                    ? theme.colors.accent
+                    : theme.colors.border,
+                borderRadius: 8,
+                paddingHorizontal: 9,
+                paddingVertical: 4,
+              }}
+            >
+              {liveSummary.runningSessions > 0 ? (
+                <PulsingDot color={theme.colors.accent} size={6} active ripple={false} />
+              ) : null}
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "600" }}>
+                {t("dashboard.kpiRunning")}
+              </Text>
+              <Text style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "800" }}>
+                {liveSummary.runningSessions}
+              </Text>
+            </Pressable>
+
+            {/* Compact Attention KPI */}
+            <Pressable
+              onPress={() => setFilter((prev) => (prev === "attention" ? "all" : "attention"))}
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 5,
+                backgroundColor:
+                  liveSummary.attentionSessions > 0
+                    ? withAlpha(theme.colors.statusWarning, 0.15)
+                    : theme.colors.surface0,
+                borderWidth: 1,
+                borderColor:
+                  filter === "attention" || liveSummary.attentionSessions > 0
+                    ? theme.colors.statusWarning
+                    : theme.colors.border,
+                borderRadius: 8,
+                paddingHorizontal: 9,
+                paddingVertical: 4,
+              }}
+            >
+              <Icon
+                name="AlertTriangle"
+                size={12}
+                color={
+                  liveSummary.errorSessions > 0
+                    ? theme.colors.statusDanger
+                    : liveSummary.attentionSessions > 0
+                      ? theme.colors.statusWarning
+                      : theme.colors.foregroundMuted
+                }
+              />
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "600" }}>
+                {t("dashboard.kpiAttention")}
+              </Text>
+              <Text
+                style={{
+                  color:
+                    liveSummary.attentionSessions > 0
+                      ? theme.colors.statusWarning
+                      : theme.colors.foreground,
+                  fontSize: 13,
+                  fontWeight: "800",
+                }}
+              >
+                {liveSummary.attentionSessions}
+              </Text>
+            </Pressable>
+
+            {/* Compact Sessions + Subagents KPI */}
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 5,
+                backgroundColor: theme.colors.surface0,
+                borderWidth: 1,
+                borderColor: theme.colors.border,
+                borderRadius: 8,
+                paddingHorizontal: 9,
+                paddingVertical: 4,
+              }}
+            >
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "600" }}>
+                {t("dashboard.kpiSessions")}
+              </Text>
+              <Text style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "800" }}>
+                {liveSummary.totalSessions}
+              </Text>
+              {liveSummary.subagentSessions > 0 ? (
+                <Text style={{ color: theme.colors.foregroundMuted, fontSize: 10.5 }}>
+                  ({t("dashboard.kpiSubagents", { count: liveSummary.subagentSessions })})
+                </Text>
+              ) : null}
+            </View>
+
+            {/* Compact Turns / Tokens / Cost summary */}
+            {liveSummary.totalTurns > 0 || liveSummary.totalTokens > 0 ? (
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 6,
+                  backgroundColor: theme.colors.surface0,
+                  borderWidth: 1,
+                  borderColor: theme.colors.border,
+                  borderRadius: 8,
+                  paddingHorizontal: 9,
+                  paddingVertical: 4,
+                }}
+              >
+                <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+                  {t("dashboard.turnsLabel", { count: liveSummary.totalTurns })}
+                </Text>
+                {liveSummary.totalTokens > 0 ? (
+                  <Text style={{ color: theme.colors.foreground, fontSize: 11, fontWeight: "700" }}>
+                    · {formatCompactTokens(liveSummary.totalTokens)}
+                  </Text>
+                ) : null}
+                {liveSummary.totalCostUsd > 0 ? (
+                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+                    · {formatCostUsd(liveSummary.totalCostUsd)}
+                  </Text>
+                ) : null}
+              </View>
+            ) : null}
           </View>
 
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+            <ActionButton
+              label={includeClosed ? t("dashboard.hideClosed") : t("dashboard.showClosed")}
+              compact
+              theme={theme}
+              onPress={() => setIncludeClosed((prev) => !prev)}
+            />
+            <ActionButton
+              label={
+                includeBackground ? t("dashboard.hideBackground") : t("dashboard.showBackground")
+              }
+              compact
+              theme={theme}
+              onPress={() => setIncludeBackground((prev) => !prev)}
+            />
+            <ActionButton
+              label={dashboardQuery.isFetching ? t("common.refreshing") : t("common.refresh")}
+              compact
+              theme={theme}
+              onPress={() => void dashboardQuery.refetch()}
+            />
+          </View>
+        </View>
+
+        {/* Slim Inline Status Health Bar */}
+        {liveSummary.totalSessions > 0 ? (
           <View
             style={{
               flexDirection: "row",
-              height: 10,
+              height: 5,
               borderRadius: 999,
               overflow: "hidden",
               backgroundColor: theme.colors.surface2,
@@ -1384,38 +2031,490 @@ export function SessionDashboardView({
                 />
               ))}
           </View>
+        ) : null}
 
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
-            {distributionSegments.map((seg) => (
-              <View key={seg.key} style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-                <View
+        {/* Row 2: Filter chips + Global Workspace Quick Selector */}
+        <View
+          style={{
+            flexDirection: "row",
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+          }}
+        >
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+            {(
+              [
+                { id: "all", label: t("dashboard.filterAll", { count: liveSummary.totalSessions }) },
+                {
+                  id: "running",
+                  label: t("dashboard.filterRunning", { count: liveSummary.runningSessions }),
+                },
+                {
+                  id: "attention",
+                  label: t("dashboard.filterAttention", { count: liveSummary.attentionSessions }),
+                },
+                {
+                  id: "teamForge",
+                  label: t("dashboard.filterTeamForge", { count: liveSummary.teamForgeSessions }),
+                },
+              ] as const
+            ).map((item) => {
+              const active = filter === item.id;
+              return (
+                <Pressable
+                  key={item.id}
+                  onPress={() => setFilter(item.id)}
                   style={{
-                    width: 8,
-                    height: 8,
-                    borderRadius: 4,
-                    backgroundColor: seg.color,
+                    backgroundColor: active ? theme.colors.accent : theme.colors.surface0,
+                    borderWidth: 1,
+                    borderColor: active ? theme.colors.accent : theme.colors.border,
+                    borderRadius: 999,
+                    paddingHorizontal: 9,
+                    paddingVertical: 3,
                   }}
-                />
-                <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-                  {seg.label}: {seg.count}
+                >
+                  <Text
+                    style={{
+                      color: active ? theme.colors.accentForeground : theme.colors.foreground,
+                      fontSize: 11,
+                      fontWeight: "600",
+                    }}
+                  >
+                    {item.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          {!workspaceId && workspacesList.length > 1 ? (
+            <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 5 }}>
+              <Pressable
+                onPress={() => setSelectedWorkspaceFilter("all")}
+                style={{
+                  backgroundColor:
+                    selectedWorkspaceFilter === "all" ? theme.colors.surface2 : theme.colors.surface0,
+                  borderWidth: 1,
+                  borderColor:
+                    selectedWorkspaceFilter === "all" ? theme.colors.accent : theme.colors.border,
+                  borderRadius: 6,
+                  paddingHorizontal: 8,
+                  paddingVertical: 3,
+                }}
+              >
+                <Text style={{ color: theme.colors.foreground, fontSize: 11, fontWeight: "600" }}>
+                  {t("dashboard.allWorkspaces")}
                 </Text>
-              </View>
-            ))}
+              </Pressable>
+              {workspacesList.map((ws) => {
+                const active = selectedWorkspaceFilter === ws.workspaceId;
+                return (
+                  <Pressable
+                    key={ws.workspaceId}
+                    onPress={() => setSelectedWorkspaceFilter(ws.workspaceId)}
+                    style={{
+                      backgroundColor: active ? theme.colors.surface2 : theme.colors.surface0,
+                      borderWidth: 1,
+                      borderColor: active ? theme.colors.accent : theme.colors.border,
+                      borderRadius: 6,
+                      paddingHorizontal: 8,
+                      paddingVertical: 3,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 5,
+                    }}
+                  >
+                    <Text style={{ color: theme.colors.foreground, fontSize: 11, fontWeight: "600" }}>
+                      {ws.name}
+                    </Text>
+                    {ws.runningCount > 0 ? (
+                      <PulsingDot color={theme.colors.accent} size={5} active ripple={false} />
+                    ) : null}
+                  </Pressable>
+                );
+              })}
+            </View>
+          ) : null}
+        </View>
+      </View>
+
+      {/* Action-Needed Spotlight Strip (instant 1-click jump to blocked/errored agents) */}
+      {urgentAttentionSessions.length > 0 ? (
+        <View
+          style={{
+            backgroundColor: withAlpha(theme.colors.statusWarning, 0.1),
+            borderWidth: 1,
+            borderColor: withAlpha(theme.colors.statusWarning, 0.55),
+            borderRadius: 10,
+            padding: 10,
+            gap: 7,
+          }}
+        >
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <Icon name="AlertTriangle" size={14} color={theme.colors.statusWarning} />
+            <Text style={{ color: theme.colors.statusWarning, fontSize: 12, fontWeight: "800" }}>
+              {t("dashboard.attentionSpotlightTitle", { count: urgentAttentionSessions.length })}
+            </Text>
+          </View>
+
+          <View style={{ gap: 6 }}>
+            {urgentAttentionSessions.slice(0, 4).map((sess) => {
+              const isErr = sess.status === "error" || sess.attentionReason === "error";
+              const badgeColor = isErr ? theme.colors.statusDanger : theme.colors.statusWarning;
+              const reasonText =
+                sess.pendingPermissionCount > 0
+                  ? t("dashboard.attentionPermission", { count: sess.pendingPermissionCount })
+                  : isErr
+                    ? t("dashboard.attentionError")
+                    : t("dashboard.attentionRequired");
+
+              return (
+                <View
+                  key={sess.id}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    backgroundColor: theme.colors.surface0,
+                    borderWidth: 1,
+                    borderColor: withAlpha(badgeColor, 0.4),
+                    borderRadius: 7,
+                    paddingHorizontal: 10,
+                    paddingVertical: 6,
+                  }}
+                >
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 7, flex: 1, minWidth: 0 }}>
+                    <PulsingDot color={badgeColor} size={7} active ripple={false} />
+                    <Text
+                      numberOfLines={1}
+                      style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "700", flexShrink: 1 }}
+                    >
+                      {sess.title}
+                    </Text>
+                    {sess.workspaceName && !workspaceId ? (
+                      <Text numberOfLines={1} style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+                        · {sess.workspaceName}
+                      </Text>
+                    ) : null}
+                    <View
+                      style={{
+                        backgroundColor: withAlpha(badgeColor, 0.16),
+                        borderRadius: 999,
+                        paddingHorizontal: 7,
+                        paddingVertical: 1,
+                      }}
+                    >
+                      <Text style={{ color: badgeColor, fontSize: 10.5, fontWeight: "700" }}>
+                        {reasonText}
+                      </Text>
+                    </View>
+                  </View>
+
+                  {onOpenAgent ? (
+                    <ActionButton
+                      label={t("dashboard.openAgent")}
+                      compact
+                      variant="primary"
+                      theme={theme}
+                      onPress={() => onOpenAgent(sess.id)}
+                    />
+                  ) : null}
+                </View>
+              );
+            })}
           </View>
         </View>
       ) : null}
 
-      {/* Main Content Grid: Workspace Operations & Session Flow + Live Activity Feed */}
+      {/* Sub-Tab Bar: Dedicated Full-Width Views (Live Flow | Sessions | Activity) + Flow Density Toggle */}
       <View
         style={{
-          flexDirection: compact ? "column" : "row",
-          alignItems: "flex-start",
-          gap: 14,
+          flexDirection: "row",
+          flexWrap: "wrap",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 8,
         }}
       >
-        {/* Left/Primary Column: Workspace Cards, Roster Matrix, Topology Trees */}
-        <View style={{ flex: compact ? undefined : 2, width: compact ? "100%" : undefined, gap: 14 }}>
-          {workspaceGroups.length === 0 ? (
+        <View
+          style={{
+            flex: 1,
+            minWidth: compact ? "100%" : 280,
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 6,
+            backgroundColor: theme.colors.surface1,
+            borderWidth: 1,
+            borderColor: theme.colors.border,
+            borderRadius: 10,
+            padding: 4,
+          }}
+        >
+          {(
+            [
+              {
+                id: "live",
+                icon: "Network",
+                label: t("dashboard.tabLiveFlow"),
+                badge: liveSummary.runningSessions > 0 ? liveSummary.runningSessions : null,
+                livePulse: liveSummary.runningSessions > 0,
+              },
+              {
+                id: "sessions",
+                icon: "Layers",
+                label: t("dashboard.tabSessions"),
+                badge: liveSummary.totalSessions,
+                livePulse: false,
+              },
+              {
+                id: "activity",
+                icon: "Clock",
+                label: t("dashboard.tabActivity"),
+                badge: mergedEvents.length,
+                livePulse: false,
+              },
+            ] as const
+          ).map((tab) => {
+            const active = activeTab === tab.id;
+            return (
+              <Pressable
+                key={tab.id}
+                onPress={() => setActiveTab(tab.id)}
+                style={{
+                  flex: 1,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 6,
+                  backgroundColor: active ? theme.colors.accent : "transparent",
+                  borderRadius: 7,
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                }}
+              >
+                {tab.livePulse ? (
+                  <PulsingDot
+                    color={active ? theme.colors.accentForeground : theme.colors.accent}
+                    size={6}
+                    active
+                    ripple={false}
+                  />
+                ) : (
+                  <Icon
+                    name={tab.icon}
+                    size={13}
+                    color={active ? theme.colors.accentForeground : theme.colors.foregroundMuted}
+                  />
+                )}
+                <Text
+                  numberOfLines={1}
+                  style={{
+                    color: active ? theme.colors.accentForeground : theme.colors.foreground,
+                    fontSize: 12,
+                    fontWeight: active ? "800" : "600",
+                  }}
+                >
+                  {tab.label}
+                </Text>
+                {tab.badge !== null ? (
+                  <View
+                    style={{
+                      backgroundColor: active
+                        ? withAlpha(theme.colors.accentForeground, 0.2)
+                        : theme.colors.surface2,
+                      borderRadius: 999,
+                      paddingHorizontal: 6,
+                      paddingVertical: 1,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        color: active ? theme.colors.accentForeground : theme.colors.foregroundMuted,
+                        fontSize: 10,
+                        fontWeight: "700",
+                      }}
+                    >
+                      {tab.badge}
+                    </Text>
+                  </View>
+                ) : null}
+              </Pressable>
+            );
+          })}
+        </View>
+
+        {/* Live Completed Toggle + Simple / Detailed Density Switcher */}
+        {activeTab === "live" || activeTab === "sessions" ? (
+          <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+            {activeTab === "live" && (liveCompletedSessionCount > 0 || showCompletedInLive) ? (
+              <Pressable
+                onPress={() => setShowCompletedInLive((prev) => !prev)}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 5,
+                  backgroundColor: showCompletedInLive
+                    ? withAlpha(theme.colors.accent, 0.14)
+                    : theme.colors.surface1,
+                  borderWidth: 1,
+                  borderColor: showCompletedInLive
+                    ? theme.colors.accent
+                    : theme.colors.border,
+                  borderRadius: 9,
+                  paddingHorizontal: 9,
+                  paddingVertical: 6,
+                }}
+              >
+                <Icon
+                  name={showCompletedInLive ? "Eye" : "EyeOff"}
+                  size={12}
+                  color={showCompletedInLive ? theme.colors.accent : theme.colors.foregroundMuted}
+                />
+                <Text
+                  style={{
+                    color: showCompletedInLive ? theme.colors.accent : theme.colors.foregroundMuted,
+                    fontSize: 11,
+                    fontWeight: "700",
+                  }}
+                >
+                  {showCompletedInLive
+                    ? t("dashboard.hideCompletedToggle", { count: liveCompletedSessionCount })
+                    : t("dashboard.showCompletedToggle", { count: liveCompletedSessionCount })}
+                </Text>
+              </Pressable>
+            ) : null}
+
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 3,
+                backgroundColor: theme.colors.surface1,
+                borderWidth: 1,
+                borderColor: theme.colors.border,
+                borderRadius: 9,
+                padding: 3,
+              }}
+            >
+              {(
+                [
+                  { id: "simple", label: t("dashboard.flowDensitySimple") },
+                  { id: "detailed", label: t("dashboard.flowDensityDetailed") },
+                ] as const
+              ).map((mode) => {
+                const active = viewDensity === mode.id;
+                return (
+                  <Pressable
+                    key={mode.id}
+                    onPress={() => setViewDensity(mode.id)}
+                    style={{
+                      backgroundColor: active ? theme.colors.surface2 : "transparent",
+                      borderWidth: 1,
+                      borderColor: active ? theme.colors.accent : "transparent",
+                      borderRadius: 6,
+                      paddingHorizontal: 9,
+                      paddingVertical: 4,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        color: active ? theme.colors.foreground : theme.colors.foregroundMuted,
+                        fontSize: 11,
+                        fontWeight: active ? "700" : "600",
+                      }}
+                    >
+                      {mode.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        ) : null}
+      </View>
+
+      {/* Full-Width Sub-Tab Content */}
+      {activeTab === "live" ? (
+        <View style={{ gap: 12 }}>
+          {showCompletedInLive ? (
+            activeGroups.length === 0 && closedGroups.length === 0 && standbyGroups.length === 0 ? (
+              <SectionCard
+                title={t("dashboard.noSessionsTitle")}
+                subtitle={t("dashboard.noSessionsHint")}
+                theme={theme}
+              >
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                  <Icon name="Activity" size={16} color={theme.colors.foregroundMuted} />
+                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                    {streamLabel}
+                  </Text>
+                </View>
+              </SectionCard>
+            ) : (
+              <>
+                {activeGroups.map(renderLiveFlowWorkspaceCard)}
+                {renderCollapsibleSecondaryGroups("live")}
+              </>
+            )
+          ) : liveActiveGroups.length === 0 ? (
+            <SectionCard
+              title={
+                liveCompletedSessionCount > 0
+                  ? t("dashboard.liveAllCaughtUpTitle")
+                  : t("dashboard.noSessionsTitle")
+              }
+              subtitle={
+                liveCompletedSessionCount > 0
+                  ? t("dashboard.liveAllCaughtUpBody")
+                  : t("dashboard.noSessionsHint")
+              }
+              theme={theme}
+            >
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  flexWrap: "wrap",
+                  gap: 10,
+                }}
+              >
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                  <Icon
+                    name={liveCompletedSessionCount > 0 ? "CheckCircle2" : "Activity"}
+                    size={16}
+                    color={
+                      liveCompletedSessionCount > 0
+                        ? theme.colors.statusSuccess
+                        : theme.colors.foregroundMuted
+                    }
+                  />
+                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                    {streamLabel}
+                  </Text>
+                </View>
+
+                {liveCompletedSessionCount > 0 ? (
+                  <ActionButton
+                    label={t("dashboard.showCompletedToggle", { count: liveCompletedSessionCount })}
+                    variant="secondary"
+                    compact
+                    theme={theme}
+                    onPress={() => setShowCompletedInLive(true)}
+                  />
+                ) : null}
+              </View>
+            </SectionCard>
+          ) : (
+            liveActiveGroups.map(renderLiveFlowWorkspaceCard)
+          )}
+        </View>
+      ) : activeTab === "sessions" ? (
+        <View style={{ gap: 12 }}>
+          {activeGroups.length === 0 && closedGroups.length === 0 && standbyGroups.length === 0 ? (
             <SectionCard
               title={t("dashboard.noSessionsTitle")}
               subtitle={t("dashboard.noSessionsHint")}
@@ -1429,127 +2528,15 @@ export function SessionDashboardView({
               </View>
             </SectionCard>
           ) : (
-            workspaceGroups.map((group) => {
-              const ws = group.workspace;
-              const title = ws ? ws.name : t("dashboard.unassignedWorkspace");
-              const subtitle = ws?.teamName
-                ? `${ws.teamName}${ws.orchestratorProvider && ws.orchestratorModel ? ` • ${ws.orchestratorProvider}/${ws.orchestratorModel}` : ""}`
-                : t("dashboard.noTeamConfigured");
-
-              return (
-                <SectionCard
-                  key={ws?.workspaceId ?? "unassigned"}
-                  title={title}
-                  subtitle={subtitle}
-                  trailing={
-                    <View
-                      style={{
-                        flexDirection: "row",
-                        alignItems: "center",
-                        gap: 6,
-                        flexWrap: "wrap",
-                      }}
-                    >
-                      {ws?.branch ? (
-                        <View
-                          style={{
-                            flexDirection: "row",
-                            alignItems: "center",
-                            gap: 4,
-                            backgroundColor: theme.colors.surface0,
-                            borderWidth: 1,
-                            borderColor: theme.colors.border,
-                            borderRadius: 6,
-                            paddingHorizontal: 7,
-                            paddingVertical: 3,
-                          }}
-                        >
-                          <Icon name="GitBranch" size={11} color={theme.colors.foregroundMuted} />
-                          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-                            {ws.branch}
-                          </Text>
-                        </View>
-                      ) : null}
-                      {ws?.handoffEnabled ? (
-                        <SourceBadge label={t("handoff.badgeOn")} variant="local" theme={theme} />
-                      ) : null}
-                      {!workspaceId && ws && onOpenWorkspace ? (
-                        <ActionButton
-                          label={t("dashboard.openWorkspace")}
-                          compact
-                          theme={theme}
-                          onPress={() => onOpenWorkspace(ws.workspaceId)}
-                        />
-                      ) : null}
-                    </View>
-                  }
-                  theme={theme}
-                >
-                  {ws?.inheritanceChain && ws.inheritanceChain.length > 1 ? (
-                    <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-                      {t("workspace.inheritanceChainLabel", {
-                        chain: ws.inheritanceChain.join(" → "),
-                      })}
-                    </Text>
-                  ) : null}
-
-                  {/* Live Animated Orchestrator <-> Specialist Flow Graph */}
-                  <TeamFlowGraph
-                    workspace={ws}
-                    sessions={group.sessions}
-                    trees={group.trees}
-                    theme={theme}
-                    compact={compact}
-                    onOpenAgent={onOpenAgent}
-                  />
-
-                  {/* Session Topology Tree */}
-                  <View style={{ gap: 8 }}>
-                    <Text
-                      style={{
-                        color: theme.colors.foregroundMuted,
-                        fontSize: 11,
-                        fontWeight: "700",
-                        textTransform: "uppercase",
-                        letterSpacing: 0.4,
-                      }}
-                    >
-                      {t("dashboard.topologyTitle")} ({group.sessions.length})
-                    </Text>
-
-                    {group.trees.length === 0 ? (
-                      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-                        {t("dashboard.noSessionsHint")}
-                      </Text>
-                    ) : (
-                      <View style={{ gap: 10 }}>
-                        {group.trees.map((rootNode) => (
-                          <SessionNodeCard
-                            key={rootNode.session.id}
-                            node={rootNode}
-                            theme={theme}
-                            compact={compact}
-                            nowMs={nowMs}
-                            formatRelativeTime={formatRelativeTime}
-                            formatStatusLabel={formatStatusLabel}
-                            onOpenAgent={onOpenAgent}
-                            onRequestHandoff={onRequestHandoff}
-                          />
-                        ))}
-                      </View>
-                    )}
-                  </View>
-                </SectionCard>
-              );
-            })
+            <>
+              {activeGroups.map(renderSessionSummaryWorkspaceCard)}
+              {renderCollapsibleSecondaryGroups("sessions")}
+            </>
           )}
         </View>
-
-        {/* Right/Secondary Column: Real-Time Activity Timeline */}
-        <View style={{ flex: compact ? undefined : 1, width: compact ? "100%" : undefined }}>
-          {renderActivityFeed()}
-        </View>
-      </View>
+      ) : (
+        renderActivityFeed()
+      )}
     </View>
   );
 }

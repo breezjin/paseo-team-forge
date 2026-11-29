@@ -1,7 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useAgent } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import {
   Animated,
   Easing,
@@ -18,6 +18,7 @@ import type {
 import {
   buildWorkspaceFlowModel,
   classifyFlowSessionStatus,
+  filterWorkspaceFlowModel,
   withAlpha,
   type FlowNodeStatus,
   type WorkspaceFlowModel,
@@ -25,12 +26,110 @@ import {
 import { useTeamForgeI18n } from "./i18n";
 import { SourceBadge } from "./ui-parts";
 
-const FLOW_STEM = 26;
-const FLOW_BRANCH = 28;
-const ARRIVAL_POINT = 0.72;
-const DASH_LENGTH = 5;
-const DASH_GAP = 5;
-const PACKET_SIZE = 7;
+export type FlowDensity = "simple" | "detailed";
+
+const PACKET_DOT_SIZE = 6;
+const PACKET_HALO_SIZE = 12;
+
+/**
+ * Module-level ref-counted shared animation clocks.
+ *
+ * Instead of spawning dozens of concurrent Animated.loop timers (one per dot,
+ * card, and branch), the entire dashboard shares at most TWO lightweight clocks:
+ * 1) `pulseClock`: breathing opacity & dot pulse (0 -> 1 -> 0)
+ * 2) `packetClock`: linear traveling signal packet phase (0 -> 1)
+ *
+ * Each clock starts on the first active subscriber and stops immediately when
+ * the last subscriber unmounts or goes idle.
+ */
+interface SharedClock {
+  value: Animated.Value;
+  subscribers: number;
+  loop: Animated.CompositeAnimation | null;
+  createLoop: (val: Animated.Value) => Animated.CompositeAnimation;
+}
+
+function createSharedClock(
+  createLoop: (val: Animated.Value) => Animated.CompositeAnimation,
+): SharedClock {
+  return {
+    value: new Animated.Value(0),
+    subscribers: 0,
+    loop: null,
+    createLoop,
+  };
+}
+
+const pulseClock = createSharedClock((val) =>
+  Animated.loop(
+    Animated.sequence([
+      Animated.timing(val, {
+        toValue: 1,
+        duration: 950,
+        easing: Easing.inOut(Easing.sin),
+        useNativeDriver: false,
+      }),
+      Animated.timing(val, {
+        toValue: 0,
+        duration: 950,
+        easing: Easing.inOut(Easing.sin),
+        useNativeDriver: false,
+      }),
+    ]),
+  ),
+);
+
+const packetClock = createSharedClock((val) =>
+  Animated.loop(
+    Animated.timing(val, {
+      toValue: 1,
+      duration: 1800,
+      easing: Easing.linear,
+      useNativeDriver: false,
+    }),
+  ),
+);
+
+function useSharedClock(clock: SharedClock, active: boolean): Animated.Value {
+  useEffect(() => {
+    if (!active) return;
+    clock.subscribers += 1;
+    if (clock.subscribers === 1 && !clock.loop) {
+      clock.value.setValue(0);
+      clock.loop = clock.createLoop(clock.value);
+      clock.loop.start();
+    }
+    return () => {
+      clock.subscribers = Math.max(0, clock.subscribers - 1);
+      if (clock.subscribers === 0 && clock.loop) {
+        clock.loop.stop();
+        clock.loop = null;
+        clock.value.stopAnimation();
+        clock.value.setValue(0);
+      }
+    };
+  }, [clock, active]);
+
+  return clock.value;
+}
+
+// Pre-built shared interpolations so PulsingDot never allocates per-frame interpolators
+const SHARED_DOT_OPACITY = pulseClock.value.interpolate({
+  inputRange: [0, 1],
+  outputRange: [0.55, 1],
+});
+const SHARED_RING_OPACITY = pulseClock.value.interpolate({
+  inputRange: [0, 0.7, 1],
+  outputRange: [0.65, 0.18, 0],
+});
+const SHARED_RING_SCALE = pulseClock.value.interpolate({
+  inputRange: [0, 1],
+  outputRange: [0.75, 1.35],
+});
+const SHARED_HALO_OPACITY = pulseClock.value.interpolate({
+  inputRange: [0, 1],
+  outputRange: [0.22, 0.75],
+});
 
 function formatModelLabel(provider: string | null, model: string | null): string | null {
   if (provider && model) return `${provider}/${model}`;
@@ -38,10 +137,10 @@ function formatModelLabel(provider: string | null, model: string | null): string
 }
 
 /**
- * Reusable pulsing indicator dot with optional expanding ripple ring.
- * Stops animating cleanly when `active` is false.
+ * Reusable pulsing indicator dot driven by the single shared pulseClock.
+ * Zero extra timers, zero box-shadow repaints.
  */
-export function PulsingDot({
+export const PulsingDot = memo(function PulsingDot({
   color,
   size = 8,
   active = false,
@@ -52,28 +151,7 @@ export function PulsingDot({
   active?: boolean;
   ripple?: boolean;
 }) {
-  const pulse = useRef(new Animated.Value(0)).current;
-
-  useEffect(() => {
-    if (!active) {
-      pulse.stopAnimation();
-      pulse.setValue(0);
-      return;
-    }
-
-    const anim = Animated.loop(
-      Animated.timing(pulse, {
-        toValue: 1,
-        duration: 1500,
-        easing: Easing.out(Easing.quad),
-        useNativeDriver: false,
-      }),
-    );
-    anim.start();
-    return () => {
-      anim.stop();
-    };
-  }, [active, pulse]);
+  useSharedClock(pulseClock, active);
 
   if (!active) {
     return (
@@ -88,7 +166,7 @@ export function PulsingDot({
     );
   }
 
-  const ringSize = Math.round(size * 2.2);
+  const ringSize = Math.round(size * 2.1);
   const ringOffset = -Math.round((ringSize - size) / 2);
 
   return (
@@ -105,19 +183,8 @@ export function PulsingDot({
             borderRadius: ringSize / 2,
             borderWidth: 1.5,
             borderColor: color,
-            backgroundColor: withAlpha(color, 0.22),
-            opacity: pulse.interpolate({
-              inputRange: [0, 0.65, 1],
-              outputRange: [0.75, 0.25, 0],
-            }),
-            transform: [
-              {
-                scale: pulse.interpolate({
-                  inputRange: [0, 1],
-                  outputRange: [0.6, 1.35],
-                }),
-              },
-            ],
+            opacity: SHARED_RING_OPACITY,
+            transform: [{ scale: SHARED_RING_SCALE }],
           }}
         />
       ) : null}
@@ -127,161 +194,163 @@ export function PulsingDot({
           height: size,
           borderRadius: size / 2,
           backgroundColor: color,
-          opacity: pulse.interpolate({
-            inputRange: [0, 0.5, 1],
-            outputRange: [0.65, 1, 0.65],
-          }),
+          opacity: SHARED_DOT_OPACITY,
         }}
       />
     </View>
   );
-}
+});
 
 /**
- * Animated marching dashes along a horizontal or vertical connector segment.
+ * Lightweight luminous packet traveling from Orchestrator stem -> vertical spine -> specialist branch.
+ * Driven by the single shared `packetClock` (no per-branch timers, no expensive box-shadow).
+ * Uses a windowed sub-range `[startT, endT]` to stagger multiple branches cleanly with 0 extra loops.
  */
-function AnimatedDashes({
-  color,
-  flow,
-  vertical = false,
-  reverse = false,
-}: {
-  color: string;
-  flow: Animated.Value;
-  vertical?: boolean;
-  reverse?: boolean;
-}) {
-  const [length, setLength] = useState(0);
-  const step = DASH_LENGTH + DASH_GAP;
-  const count = Math.max(2, Math.ceil(length / step) + 2);
-  const offset = flow.interpolate({
-    inputRange: [0, 1],
-    outputRange: reverse ? [step, 0] : [0, step],
-  });
-
-  return (
-    <View
-      pointerEvents="none"
-      onLayout={(event) => {
-        const next = vertical
-          ? event.nativeEvent.layout.height
-          : event.nativeEvent.layout.width;
-        if (Math.abs(next - length) > 0.5) {
-          setLength(next);
-        }
-      }}
-      style={{ flex: 1, overflow: "hidden" }}
-    >
-      <Animated.View
-        style={{
-          position: "absolute",
-          flexDirection: vertical ? "column" : "row",
-          ...(vertical ? { top: -step } : { left: -step }),
-          transform: [vertical ? { translateY: offset } : { translateX: offset }],
-        }}
-      >
-        {Array.from({ length: count }, (_, idx) => (
-          <View
-            key={idx}
-            style={{
-              width: vertical ? 2 : DASH_LENGTH,
-              height: vertical ? DASH_LENGTH : 2,
-              marginBottom: vertical ? DASH_GAP : 0,
-              marginRight: vertical ? 0 : DASH_GAP,
-              borderRadius: 1,
-              backgroundColor: color,
-            }}
-          />
-        ))}
-      </Animated.View>
-    </View>
-  );
-}
-
-/**
- * Glowing luminous packet traveling from Orchestrator stem -> vertical spine -> active specialist branch.
- */
-function SignalPacket({
-  phase,
+const SignalPacket = memo(function SignalPacket({
+  clock,
+  staggerIndex,
   junctionY,
   targetY,
+  stem,
+  branchLen,
   dotColor,
   glowColor,
 }: {
-  phase: Animated.Value;
+  clock: Animated.Value;
+  staggerIndex: number;
   junctionY: number;
   targetY: number;
+  stem: number;
+  branchLen: number;
   dotColor: string;
   glowColor: string;
 }) {
-  const verticalDelta = Math.abs(targetY - junctionY);
-  const totalDistance = Math.max(1, FLOW_STEM + verticalDelta + FLOW_BRANCH);
-  const firstTurn = (ARRIVAL_POINT * FLOW_STEM) / totalDistance;
-  const secondTurn = (ARRIVAL_POINT * (FLOW_STEM + verticalDelta)) / totalDistance;
+  const { translateX, translateY, opacity } = useMemo(() => {
+    // Stagger start slightly across branches while staying inside [0, 1]
+    const offset = (staggerIndex % 3) * 0.1;
+    const startT = offset;
+    const span = 0.68;
+    const arrivalT = Math.min(0.96, startT + span);
+    const fadeOutT = Math.min(1, arrivalT + 0.04);
 
-  const hasVertical = verticalDelta > 1 && secondTurn > firstTurn + 0.005;
-  const inputRange = hasVertical
-    ? [0, firstTurn, secondTurn, ARRIVAL_POINT, 1]
-    : [0, firstTurn, ARRIVAL_POINT, 1];
-  const xOutput = hasVertical
-    ? [0, FLOW_STEM, FLOW_STEM, FLOW_STEM + FLOW_BRANCH, FLOW_STEM + FLOW_BRANCH]
-    : [0, FLOW_STEM, FLOW_STEM + FLOW_BRANCH, FLOW_STEM + FLOW_BRANCH];
-  const yOutput = hasVertical
-    ? [junctionY, junctionY, targetY, targetY, targetY]
-    : [junctionY, junctionY, targetY, targetY];
+    const verticalDelta = Math.abs(targetY - junctionY);
+    const totalDistance = Math.max(1, stem + verticalDelta + branchLen);
+    const t1 = startT + ((arrivalT - startT) * stem) / totalDistance;
+    const t2 = startT + ((arrivalT - startT) * (stem + verticalDelta)) / totalDistance;
 
-  const half = Math.floor(PACKET_SIZE / 2);
+    const hasVertical = verticalDelta > 1 && t2 > t1 + 0.005;
+
+    const posInput: number[] = [];
+    const xOut: number[] = [];
+    const yOut: number[] = [];
+
+    if (startT > 0) {
+      posInput.push(0);
+      xOut.push(0);
+      yOut.push(junctionY);
+    }
+
+    posInput.push(startT, t1);
+    xOut.push(0, stem);
+    yOut.push(junctionY, junctionY);
+
+    if (hasVertical) {
+      posInput.push(t2);
+      xOut.push(stem);
+      yOut.push(targetY);
+    }
+
+    posInput.push(arrivalT);
+    xOut.push(stem + branchLen);
+    yOut.push(targetY);
+
+    if (arrivalT < 1) {
+      posInput.push(1);
+      xOut.push(stem + branchLen);
+      yOut.push(targetY);
+    }
+
+    const opInput: number[] = [];
+    const opOut: number[] = [];
+    if (startT > 0) {
+      opInput.push(0, startT);
+      opOut.push(0, 0);
+    } else {
+      opInput.push(0);
+      opOut.push(0);
+    }
+    const fadeInT = Math.min(arrivalT - 0.01, startT + 0.05);
+    opInput.push(fadeInT, arrivalT);
+    opOut.push(1, 1);
+    if (fadeOutT < 1) {
+      opInput.push(fadeOutT, 1);
+      opOut.push(0, 0);
+    } else {
+      opInput.push(1);
+      opOut.push(0);
+    }
+
+    return {
+      translateX: clock.interpolate({ inputRange: posInput, outputRange: xOut }),
+      translateY: clock.interpolate({ inputRange: posInput, outputRange: yOut }),
+      opacity: clock.interpolate({ inputRange: opInput, outputRange: opOut }),
+    };
+  }, [clock, staggerIndex, junctionY, targetY, stem, branchLen]);
+
+  const halfHalo = Math.floor(PACKET_HALO_SIZE / 2);
 
   return (
     <Animated.View
       pointerEvents="none"
       style={{
         position: "absolute",
-        left: -half,
-        top: -half,
-        width: PACKET_SIZE,
-        height: PACKET_SIZE,
-        borderRadius: Math.ceil(PACKET_SIZE / 2),
-        backgroundColor: dotColor,
-        borderWidth: 1,
-        borderColor: glowColor,
-        shadowColor: glowColor,
-        shadowOpacity: 1,
-        shadowRadius: 6,
-        shadowOffset: { width: 0, height: 0 },
-        elevation: 5,
-        opacity: phase.interpolate({
-          inputRange: [0, 0.03, ARRIVAL_POINT, ARRIVAL_POINT + 0.02, 1],
-          outputRange: [0, 1, 1, 0, 0],
-        }),
-        transform: [
-          { translateX: phase.interpolate({ inputRange, outputRange: xOutput }) },
-          { translateY: phase.interpolate({ inputRange, outputRange: yOutput }) },
-        ],
+        left: -halfHalo,
+        top: -halfHalo,
+        width: PACKET_HALO_SIZE,
+        height: PACKET_HALO_SIZE,
+        borderRadius: halfHalo,
+        backgroundColor: withAlpha(glowColor, 0.28),
+        alignItems: "center",
+        justifyContent: "center",
+        opacity,
+        transform: [{ translateX }, { translateY }],
       }}
-    />
+    >
+      <View
+        style={{
+          width: PACKET_DOT_SIZE,
+          height: PACKET_DOT_SIZE,
+          borderRadius: PACKET_DOT_SIZE / 2,
+          backgroundColor: dotColor,
+          borderWidth: 1,
+          borderColor: glowColor,
+        }}
+      />
+    </Animated.View>
   );
-}
+});
 
 /**
- * Orthogonal rounded connector bus between Orchestrator (left) and Specialist stack (right),
- * layered with animated marching dashes and traveling signal packets for live branches.
+ * Orthogonal rounded connector bus between Orchestrator (left) and Specialist stack (right).
+ * Renders crisp static lines with accent highlights for running paths + lightweight traveling packets.
  */
-function FlowConnectors({
+const FlowConnectors = memo(function FlowConnectors({
   theme,
-  flow,
+  packetClockValue,
   junctionY,
+  stem,
+  branchLen,
   branches,
   centers,
-  phases,
   rootRunning,
 }: {
   theme: PluginTheme;
-  flow: Animated.Value;
+  packetClockValue: Animated.Value;
   junctionY: number;
+  stem: number;
+  branchLen: number;
   branches: Array<{ id: string; status: FlowNodeStatus }>;
   centers: Record<string, number>;
-  phases: Record<string, Animated.Value>;
   rootRunning: boolean;
 }) {
   const positioned = branches.filter((b) => centers[b.id] !== undefined);
@@ -299,6 +368,15 @@ function FlowConnectors({
   const attentionColor = theme.colors.statusWarning;
   const baseLineColor = theme.colors.border;
 
+  // Single deduplicated active vertical spine spanning junctionY + all running branches
+  let activeMinY = junctionY;
+  let activeMaxY = junctionY;
+  for (const node of runningNodes) {
+    const cy = centers[node.id]!;
+    if (cy < activeMinY) activeMinY = cy;
+    if (cy > activeMaxY) activeMaxY = cy;
+  }
+
   return (
     <View
       pointerEvents="none"
@@ -307,7 +385,7 @@ function FlowConnectors({
         left: 0,
         top: 0,
         bottom: 0,
-        width: FLOW_STEM + FLOW_BRANCH,
+        width: stem + branchLen,
       }}
     >
       {/* Static vertical spine */}
@@ -315,59 +393,79 @@ function FlowConnectors({
         <View
           style={{
             position: "absolute",
-            left: FLOW_STEM,
-            top: minY + 8,
-            height: Math.max(0, maxY - minY - 16),
+            left: stem,
+            top: minY + 6,
+            height: Math.max(0, maxY - minY - 12),
             borderLeftWidth: 1,
             borderColor: baseLineColor,
           }}
         />
       ) : null}
 
-      {/* Static left stem from Orchestrator */}
+      {/* Highlighted active vertical spine (single view, deduplicated) */}
+      {hasAnyRunning && activeMaxY > activeMinY + 2 ? (
+        <View
+          style={{
+            position: "absolute",
+            left: stem - 0.5,
+            top: activeMinY,
+            height: activeMaxY - activeMinY,
+            width: 2,
+            backgroundColor: withAlpha(activeColor, 0.72),
+            borderRadius: 1,
+          }}
+        />
+      ) : null}
+
+      {/* Left stem from Orchestrator */}
       <View
         style={{
           position: "absolute",
           left: 0,
-          top: junctionY,
-          width: FLOW_STEM,
-          borderTopWidth: 1,
-          borderColor:
-            rootRunning || hasAnyRunning
+          top: junctionY - (hasAnyRunning ? 0.5 : 0),
+          width: stem,
+          borderTopWidth: hasAnyRunning ? 2 : 1,
+          borderColor: hasAnyRunning
+            ? withAlpha(activeColor, 0.8)
+            : rootRunning
               ? withAlpha(activeColor, 0.5)
               : baseLineColor,
           borderStyle:
-            positioned.every((b) => b.status === "standby") && !rootRunning
+            positioned.every((b) => b.status === "standby" || b.status === "closed") && !rootRunning
               ? "dashed"
               : "solid",
         }}
       />
 
-      {/* Static rounded branches to each member */}
+      {/* Rounded branches to each member */}
       {positioned.map((branch) => {
         const centerY = centers[branch.id]!;
         const delta = centerY - junctionY;
         const straight = Math.abs(delta) < 1.5 || positioned.length === 1;
-        const radius = Math.min(8, Math.abs(delta));
+        const radius = Math.min(7, Math.abs(delta));
         const above = delta < 0;
         const isStandby = branch.status === "standby";
+        const isClosed = branch.status === "closed";
         const isAttention = branch.status === "attention";
         const isRunning = branch.status === "running";
         const branchColor = isRunning
-          ? withAlpha(activeColor, 0.55)
+          ? withAlpha(activeColor, 0.85)
           : isAttention
             ? withAlpha(attentionColor, 0.75)
-            : baseLineColor;
+            : isClosed
+              ? withAlpha(theme.colors.foregroundMuted, 0.35)
+              : baseLineColor;
+        const lineWidth = isRunning ? 1.75 : isAttention ? 1.5 : 1;
 
         return (
           <View
             key={branch.id}
             style={{
               position: "absolute",
-              left: FLOW_STEM,
+              left: stem,
               top: 0,
               bottom: 0,
-              width: FLOW_BRANCH,
+              width: branchLen,
             }}
           >
             {straight ? (
@@ -377,9 +475,9 @@ function FlowConnectors({
                   left: 0,
                   right: 0,
                   top: centerY,
-                  borderTopWidth: isAttention ? 1.5 : 1,
+                  borderTopWidth: lineWidth,
                   borderColor: branchColor,
-                  borderStyle: isStandby ? "dashed" : "solid",
+                  borderStyle: isStandby || isClosed ? "dashed" : "solid",
                 }}
               />
             ) : (
@@ -390,13 +488,13 @@ function FlowConnectors({
                   right: 0,
                   top: above ? centerY : centerY - radius,
                   height: radius,
-                  borderLeftWidth: isAttention ? 1.5 : 1,
-                  borderTopWidth: above ? (isAttention ? 1.5 : 1) : 0,
-                  borderBottomWidth: above ? 0 : isAttention ? 1.5 : 1,
+                  borderLeftWidth: lineWidth,
+                  borderTopWidth: above ? lineWidth : 0,
+                  borderBottomWidth: above ? 0 : lineWidth,
                   borderTopLeftRadius: above ? radius : 0,
                   borderBottomLeftRadius: above ? 0 : radius,
                   borderColor: branchColor,
-                  borderStyle: isStandby ? "dashed" : "solid",
+                  borderStyle: isStandby || isClosed ? "dashed" : "solid",
                 }}
               />
             )}
@@ -404,79 +502,22 @@ function FlowConnectors({
         );
       })}
 
-      {/* Animated marching dashes along active stem */}
-      {hasAnyRunning ? (
-        <View
-          style={{
-            position: "absolute",
-            left: 0,
-            top: junctionY - 1,
-            width: FLOW_STEM,
-            height: 2,
-          }}
-        >
-          <AnimatedDashes color={activeColor} flow={flow} />
-        </View>
-      ) : null}
+      {/* Lightweight traveling packets for running branches (cap at 6 packets max for large teams) */}
+      {runningNodes.slice(0, 6).map((branch, idx) => (
+        <SignalPacket
+          key={`pkt:${branch.id}`}
+          clock={packetClockValue}
+          staggerIndex={idx}
+          junctionY={junctionY}
+          targetY={centers[branch.id]!}
+          stem={stem}
+          branchLen={branchLen}
+          dotColor={theme.colors.foreground}
+          glowColor={activeColor}
+        />
+      ))}
 
-      {/* Animated marching dashes along vertical spine + horizontal branches to running members */}
-      {runningNodes.map((branch) => {
-        const centerY = centers[branch.id]!;
-        const delta = centerY - junctionY;
-        const above = delta < 0;
-        const vertHeight = Math.abs(delta);
-        const phase = phases[branch.id];
-
-        return (
-          <View
-            key={`active:${branch.id}`}
-            style={{ position: "absolute", left: 0, top: 0, right: 0, bottom: 0 }}
-          >
-            {vertHeight > 2 ? (
-              <View
-                style={{
-                  position: "absolute",
-                  left: FLOW_STEM - 1,
-                  top: Math.min(junctionY, centerY),
-                  width: 2,
-                  height: vertHeight,
-                }}
-              >
-                <AnimatedDashes
-                  color={activeColor}
-                  flow={flow}
-                  vertical
-                  reverse={above}
-                />
-              </View>
-            ) : null}
-
-            <View
-              style={{
-                position: "absolute",
-                left: FLOW_STEM,
-                top: centerY - 1,
-                width: FLOW_BRANCH,
-                height: 2,
-              }}
-            >
-              <AnimatedDashes color={activeColor} flow={flow} />
-            </View>
-
-            {phase ? (
-              <SignalPacket
-                phase={phase}
-                junctionY={junctionY}
-                targetY={centerY}
-                dotColor={theme.colors.foreground}
-                glowColor={activeColor}
-              />
-            ) : null}
-          </View>
-        );
-      })}
-
-      {/* Subtle attention beacon dots at junction when a branch needs attention */}
+      {/* Attention beacon dots at junction */}
       {attentionNodes.map((branch) => {
         const centerY = centers[branch.id]!;
         return (
@@ -484,7 +525,7 @@ function FlowConnectors({
             key={`attn:${branch.id}`}
             style={{
               position: "absolute",
-              left: FLOW_STEM + FLOW_BRANCH - 4,
+              left: stem + branchLen - 4,
               top: centerY - 3,
               width: 6,
               height: 6,
@@ -496,31 +537,117 @@ function FlowConnectors({
       })}
     </View>
   );
+});
+
+function ContextMiniBar({
+  pct,
+  theme,
+}: {
+  pct: number | null;
+  theme: PluginTheme;
+}) {
+  if (pct === null) return null;
+  const fillColor =
+    pct >= 75
+      ? theme.colors.statusDanger
+      : pct >= 55
+        ? theme.colors.statusWarning
+        : theme.colors.statusSuccess;
+
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: 1 }}>
+      <View
+        style={{
+          flex: 1,
+          height: 3.5,
+          borderRadius: 999,
+          backgroundColor: theme.colors.surface2,
+          overflow: "hidden",
+        }}
+      >
+        <View
+          style={{
+            width: `${Math.max(4, Math.min(100, pct))}%`,
+            height: "100%",
+            borderRadius: 999,
+            backgroundColor: fillColor,
+          }}
+        />
+      </View>
+      <Text
+        style={{
+          color: pct >= 75 ? fillColor : theme.colors.foregroundMuted,
+          fontSize: 9.5,
+          fontWeight: pct >= 75 ? "700" : "600",
+        }}
+      >
+        {pct}%
+      </Text>
+    </View>
+  );
 }
 
 /**
- * Status badge on each flow node: pulsing dot (running), ! (attention), ✓ (idle), or dimmed label (standby).
+ * Status badge on each flow node: pulsing dot (running), ! (attention), ✓ (idle), muted pill (closed), or dimmed label (standby).
  */
-function FlowStatusIndicator({
+const FlowStatusIndicator = memo(function FlowStatusIndicator({
   status,
   theme,
   standbyLabel,
+  closedLabel,
 }: {
   status: FlowNodeStatus;
   theme: PluginTheme;
   standbyLabel: string;
+  closedLabel: string;
 }) {
   if (status === "standby") {
     return (
       <Text
         style={{
           color: theme.colors.foregroundMuted,
-          fontSize: 10.5,
+          fontSize: 10,
           fontWeight: "600",
         }}
       >
         {standbyLabel}
       </Text>
+    );
+  }
+
+  if (status === "closed") {
+    return (
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 3,
+          backgroundColor: theme.colors.surface2,
+          borderWidth: 1,
+          borderColor: theme.colors.border,
+          borderRadius: 999,
+          paddingHorizontal: 6,
+          paddingVertical: 1.5,
+        }}
+      >
+        <View
+          style={{
+            width: 5,
+            height: 5,
+            borderRadius: 1,
+            backgroundColor: theme.colors.foregroundMuted,
+          }}
+        />
+        <Text
+          style={{
+            color: theme.colors.foregroundMuted,
+            fontSize: 9.5,
+            fontWeight: "700",
+          }}
+        >
+          {closedLabel}
+        </Text>
+      </View>
     );
   }
 
@@ -556,18 +683,18 @@ function FlowStatusIndicator({
       </Text>
     </View>
   );
-}
+});
 
 /**
- * Animated node wrapper adding breathing glow halo + arrival impact flash/scale ping for active nodes.
+ * Lightweight node wrapper with a single opacity-only border ring for active/attention states.
+ * Zero animated box-shadow blur repaints -> smooth 60fps scrolling & interaction.
  */
 function AnimatedFlowCardShell({
   status,
   isRoot = false,
   delegating = false,
+  dense = false,
   theme,
-  glow,
-  phase,
   width,
   onPress,
   accessibilityLabel,
@@ -576,9 +703,8 @@ function AnimatedFlowCardShell({
   status: FlowNodeStatus;
   isRoot?: boolean;
   delegating?: boolean;
+  dense?: boolean;
   theme: PluginTheme;
-  glow: Animated.Value;
-  phase?: Animated.Value;
   width: number;
   onPress?: () => void;
   accessibilityLabel: string;
@@ -587,35 +713,39 @@ function AnimatedFlowCardShell({
   const isRunning = status === "running";
   const isAttention = status === "attention";
   const isStandby = status === "standby";
+  const isClosed = status === "closed";
   const glowColor = isAttention ? theme.colors.statusWarning : theme.colors.accent;
 
   const borderColor = isRunning
     ? theme.colors.accent
     : isAttention
       ? theme.colors.statusWarning
-      : delegating
-        ? withAlpha(theme.colors.accent, 0.75)
-        : isRoot
-          ? withAlpha(theme.colors.accent, 0.55)
-          : theme.colors.border;
+      : isClosed
+        ? withAlpha(theme.colors.foregroundMuted, 0.35)
+        : delegating
+          ? withAlpha(theme.colors.accent, 0.75)
+          : isRoot
+            ? withAlpha(theme.colors.accent, 0.55)
+            : theme.colors.border;
 
+  const radius = dense ? 8 : 9;
   const baseCardStyle = {
     width,
     backgroundColor: isRunning
       ? theme.colors.surface2
-      : theme.colors.surface0,
+      : isClosed
+        ? theme.colors.surface1
+        : theme.colors.surface0,
     borderWidth: isRunning || isAttention ? 1.25 : 1,
+    borderLeftWidth: isClosed ? 3 : isRunning || isAttention ? 1.25 : 1,
+    borderLeftColor: isClosed ? theme.colors.foregroundMuted : borderColor,
     borderStyle: isStandby ? ("dashed" as const) : ("solid" as const),
     borderColor,
-    borderRadius: 10,
-    paddingHorizontal: 11,
-    paddingVertical: 9,
-    gap: 5,
-    opacity: isStandby ? 0.56 : 1,
-    shadowColor: isRunning || isAttention ? glowColor : "#000000",
-    shadowOpacity: isRunning || isAttention ? 0.24 : 0.06,
-    shadowRadius: isRunning || isAttention ? 8 : 2,
-    shadowOffset: { width: 0, height: isRunning || isAttention ? 0 : 1 },
+    borderRadius: radius,
+    paddingHorizontal: dense ? 8 : 10,
+    paddingVertical: dense ? 5 : 7,
+    gap: dense ? 2 : 4,
+    opacity: isStandby ? 0.52 : isClosed ? 0.72 : 1,
   };
 
   const innerCard = onPress ? (
@@ -637,23 +767,9 @@ function AnimatedFlowCardShell({
     return innerCard;
   }
 
-  const peak = (ARRIVAL_POINT + 1) / 2;
-  const arrivalScale = phase
-    ? phase.interpolate({
-        inputRange: [0, ARRIVAL_POINT, peak, 1],
-        outputRange: [1, 1, 1.022, 1],
-      })
-    : 1;
-  const arrivalFlashOpacity = phase
-    ? phase.interpolate({
-        inputRange: [0, ARRIVAL_POINT, peak, 1],
-        outputRange: [0, 0, 0.38, 0],
-      })
-    : 0;
-
   return (
-    <Animated.View style={{ transform: [{ scale: arrivalScale }] }}>
-      {/* Continuous soft breathing outer glow halo */}
+    <View style={{ position: "relative" }}>
+      {/* Single opacity-only breathing ring (no shadowRadius / no scale reflow) */}
       <Animated.View
         pointerEvents="none"
         style={{
@@ -662,59 +778,22 @@ function AnimatedFlowCardShell({
           bottom: -2,
           left: -2,
           right: -2,
-          borderRadius: 12,
+          borderRadius: radius + 2,
           borderWidth: 1.5,
-          borderColor: withAlpha(glowColor, 0.72),
-          backgroundColor: withAlpha(glowColor, 0.14),
-          shadowColor: glowColor,
-          shadowOpacity: 0.55,
-          shadowRadius: 10,
-          shadowOffset: { width: 0, height: 0 },
-          opacity: glow.interpolate({
-            inputRange: [0, 1],
-            outputRange: [0.18, 0.72],
-          }),
-          transform: [
-            {
-              scale: glow.interpolate({
-                inputRange: [0, 1],
-                outputRange: [1, 1.015],
-              }),
-            },
-          ],
+          borderColor: withAlpha(glowColor, 0.75),
+          backgroundColor: withAlpha(glowColor, 0.08),
+          opacity: SHARED_HALO_OPACITY,
         }}
       />
-
-      {/* Synchronized arrival impact flash when SignalPacket reaches this specialist */}
-      {phase ? (
-        <Animated.View
-          pointerEvents="none"
-          style={{
-            position: "absolute",
-            top: -3,
-            bottom: -3,
-            left: -3,
-            right: -3,
-            borderRadius: 13,
-            backgroundColor: withAlpha(glowColor, 0.45),
-            shadowColor: glowColor,
-            shadowOpacity: 0.9,
-            shadowRadius: 14,
-            shadowOffset: { width: 0, height: 0 },
-            opacity: arrivalFlashOpacity,
-          }}
-        />
-      ) : null}
-
       {innerCard}
-    </Animated.View>
+    </View>
   );
 }
 
 /**
  * Tiny reactive hook bridge so a session-backed node reflects live client status immediately.
  */
-function LiveStatusProbe({
+const LiveStatusProbe = memo(function LiveStatusProbe({
   sessionId,
   onStatus,
 }: {
@@ -733,7 +812,7 @@ function LiveStatusProbe({
   }, [sessionId, liveAgent?.status, liveAgent?.requiresAttention, onStatus]);
 
   return null;
-}
+});
 
 export interface TeamFlowGraphProps {
   workspace: DashboardWorkspaceSummary | null;
@@ -741,15 +820,19 @@ export interface TeamFlowGraphProps {
   trees: SessionTreeNode[];
   theme: PluginTheme;
   compact: boolean;
+  density?: FlowDensity;
+  showCompleted?: boolean;
   onOpenAgent?: (agentId: string) => void;
 }
 
-export function TeamFlowGraph({
+export const TeamFlowGraph = memo(function TeamFlowGraph({
   workspace,
   sessions,
   trees,
   theme,
   compact,
+  density = "simple",
+  showCompleted = true,
   onOpenAgent,
 }: TeamFlowGraphProps) {
   const { t } = useTeamForgeI18n();
@@ -775,7 +858,7 @@ export function TeamFlowGraph({
     });
   }, []);
 
-  const model = useMemo<WorkspaceFlowModel>(() => {
+  const liveModel = useMemo<WorkspaceFlowModel>(() => {
     const branches = baseModel.branches.map((b) => {
       const override = b.sessionId ? liveOverrides[b.sessionId] : undefined;
       return override ? { ...b, status: override } : b;
@@ -785,6 +868,7 @@ export function TeamFlowGraph({
       : undefined;
     const runningBranches = branches.filter((b) => b.status === "running").length;
     const attentionBranches = branches.filter((b) => b.status === "attention").length;
+    const closedBranches = branches.filter((b) => b.status === "closed").length;
     const rootStatus = rootOverride ?? baseModel.root.status;
 
     return {
@@ -794,6 +878,7 @@ export function TeamFlowGraph({
         delegating: runningBranches > 0,
         runningCount: (rootStatus === "running" ? 1 : 0) + runningBranches,
         attentionCount: (rootStatus === "attention" ? 1 : 0) + attentionBranches,
+        closedCount: (rootStatus === "closed" ? 1 : 0) + closedBranches,
       },
       branches,
       hasActiveFlow:
@@ -803,6 +888,11 @@ export function TeamFlowGraph({
         attentionBranches > 0,
     };
   }, [baseModel, liveOverrides]);
+
+  const { model } = useMemo(
+    () => filterWorkspaceFlowModel(liveModel, { showCompleted }),
+    [liveModel, showCompleted],
+  );
 
   // Layout measurements for exact connector alignment
   const [centers, setCenters] = useState<Record<string, number>>({});
@@ -818,114 +908,10 @@ export function TeamFlowGraph({
     });
   }, []);
 
-  // Coordinated animation drivers (paused cleanly when nothing is running/attention)
-  const dashFlow = useRef(new Animated.Value(0)).current;
-  const breatheGlow = useRef(new Animated.Value(0)).current;
-  const phaseMapRef = useRef<Record<string, Animated.Value>>({});
-
-  const runningBranchKey = model.branches
-    .filter((b) => b.status === "running")
-    .map((b) => b.id)
-    .join("|");
-
-  // Ensure each running branch has its own staggered Animated.Value phase
-  const activePhases = useMemo(() => {
-    const runningIds = runningBranchKey ? runningBranchKey.split("|") : [];
-    const next: Record<string, Animated.Value> = {};
-    for (const id of runningIds) {
-      if (!phaseMapRef.current[id]) {
-        phaseMapRef.current[id] = new Animated.Value(0);
-      }
-      next[id] = phaseMapRef.current[id]!;
-    }
-    return next;
-  }, [runningBranchKey]);
-
-  // Continuous dash flow + breathing halo loop
-  useEffect(() => {
-    if (!model.hasActiveFlow) {
-      dashFlow.stopAnimation();
-      dashFlow.setValue(0);
-      breatheGlow.stopAnimation();
-      breatheGlow.setValue(0);
-      return;
-    }
-
-    const dashLoop = Animated.loop(
-      Animated.timing(dashFlow, {
-        toValue: 1,
-        duration: 850,
-        easing: Easing.linear,
-        useNativeDriver: false,
-      }),
-    );
-
-    const glowLoop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(breatheGlow, {
-          toValue: 1,
-          duration: 1100,
-          easing: Easing.inOut(Easing.sin),
-          useNativeDriver: false,
-        }),
-        Animated.timing(breatheGlow, {
-          toValue: 0,
-          duration: 1100,
-          easing: Easing.inOut(Easing.sin),
-          useNativeDriver: false,
-        }),
-      ]),
-    );
-
-    dashLoop.start();
-    glowLoop.start();
-
-    return () => {
-      dashLoop.stop();
-      glowLoop.stop();
-    };
-  }, [model.hasActiveFlow, dashFlow, breatheGlow]);
-
-  // Staggered signal packet loops per running branch
-  useEffect(() => {
-    const entries = Object.entries(activePhases);
-    if (entries.length === 0) return;
-
-    const loops: Animated.CompositeAnimation[] = [];
-    const timers: ReturnType<typeof setTimeout>[] = [];
-
-    entries.forEach(([, phaseVal], index) => {
-      phaseVal.stopAnimation();
-      phaseVal.setValue(0);
-      const staggerMs = (index % 4) * 340;
-      const startLoop = () => {
-        const loop = Animated.loop(
-          Animated.timing(phaseVal, {
-            toValue: 1,
-            duration: 1900,
-            easing: Easing.linear,
-            useNativeDriver: false,
-          }),
-        );
-        loops.push(loop);
-        loop.start();
-      };
-      if (staggerMs === 0) {
-        startLoop();
-      } else {
-        timers.push(setTimeout(startLoop, staggerMs));
-      }
-    });
-
-    return () => {
-      for (const timer of timers) clearTimeout(timer);
-      for (const loop of loops) loop.stop();
-      for (const [, phaseVal] of entries) {
-        phaseVal.stopAnimation();
-        phaseVal.setValue(0);
-      }
-    };
-  }, [activePhases]);
+  // Subscribe to shared ref-counted clocks ONLY when active
+  const hasRunningBranch = model.branches.some((b) => b.status === "running");
+  useSharedClock(pulseClock, model.hasActiveFlow);
+  const packetClockVal = useSharedClock(packetClock, hasRunningBranch);
 
   const junctionY = useMemo(() => {
     if (stackHeight > 0) return stackHeight / 2;
@@ -934,33 +920,59 @@ export function TeamFlowGraph({
     return (Math.min(...vals) + Math.max(...vals)) / 2;
   }, [stackHeight, centers]);
 
-  // Collect all unique real session IDs to subscribe via LiveStatusProbe
+  // Subscribe LiveStatusProbe on liveModel (pre-filter) so an idle session resuming to running reappears in 0ms
   const probeSessionIds = useMemo(() => {
     const ids = new Set<string>();
-    if (model.root.sessionId) ids.add(model.root.sessionId);
-    for (const b of model.branches) {
-      if (b.sessionId) ids.add(b.sessionId);
+    if (liveModel.root.sessionId && liveModel.root.status !== "closed") {
+      ids.add(liveModel.root.sessionId);
+    }
+    for (const b of liveModel.branches) {
+      if (b.sessionId && b.status !== "closed") {
+        ids.add(b.sessionId);
+      }
     }
     return [...ids];
-  }, [model.root.sessionId, model.branches]);
+  }, [liveModel.root.sessionId, liveModel.root.status, liveModel.branches]);
 
   if (model.branches.length === 0 && !model.root.sessionId && !workspace?.orchestratorModel) {
     return null;
   }
 
-  const rootWidth = compact ? 156 : 194;
-  const branchWidth = compact ? 205 : 244;
+  const isSimple = density === "simple";
+  const stem = isSimple ? 20 : 24;
+  const branchLen = isSimple ? 22 : 26;
+  const rootWidth = isSimple
+    ? compact
+      ? 132
+      : 156
+    : compact
+      ? 158
+      : 192;
+  const branchWidth = isSimple
+    ? compact
+      ? 172
+      : 212
+    : compact
+      ? 206
+      : 250;
   const standbyLabel = t("dashboard.rosterStandby");
+  const closedLabel = t("dashboard.statusClosed");
   const rootModelLabel = formatModelLabel(model.root.provider, model.root.model);
+  const idleCount =
+    (model.root.status === "idle" ? 1 : 0) +
+    model.branches.filter((b) => b.status === "idle").length;
+  const standbyCount =
+    (model.root.status === "standby" ? 1 : 0) +
+    model.branches.filter((b) => b.status === "standby").length;
 
   return (
-    <View style={{ gap: 8 }}>
-      {/* Live status probes for instant client-side state animations */}
+    <View style={{ gap: isSimple ? 6 : 8 }}>
+      {/* Live status probes for active/non-closed sessions */}
       {probeSessionIds.map((sid) => (
         <LiveStatusProbe key={sid} sessionId={sid} onStatus={handleLiveStatus} />
       ))}
 
-      {/* Header row with live flow status pill */}
+      {/* Header row with clear status legend pills */}
       <View
         style={{
           flexDirection: "row",
@@ -985,7 +997,7 @@ export function TeamFlowGraph({
           </Text>
         </View>
 
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
           {model.root.runningCount > 0 ? (
             <View
               style={{
@@ -1039,13 +1051,108 @@ export function TeamFlowGraph({
               </Text>
             </View>
           ) : null}
+
+          {idleCount > 0 ? (
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 4,
+                backgroundColor: withAlpha(theme.colors.statusSuccess, 0.12),
+                borderWidth: 1,
+                borderColor: withAlpha(theme.colors.statusSuccess, 0.35),
+                borderRadius: 999,
+                paddingHorizontal: 7,
+                paddingVertical: 2,
+              }}
+            >
+              <View
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: 3,
+                  backgroundColor: theme.colors.statusSuccess,
+                }}
+              />
+              <Text
+                style={{
+                  color: theme.colors.statusSuccess,
+                  fontSize: 10,
+                  fontWeight: "700",
+                }}
+              >
+                {t("dashboard.statusIdle")} {idleCount}
+              </Text>
+            </View>
+          ) : null}
+
+          {model.root.closedCount > 0 ? (
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 4,
+                backgroundColor: theme.colors.surface2,
+                borderWidth: 1,
+                borderColor: theme.colors.border,
+                borderRadius: 999,
+                paddingHorizontal: 7,
+                paddingVertical: 2,
+              }}
+            >
+              <View
+                style={{
+                  width: 5,
+                  height: 5,
+                  borderRadius: 1,
+                  backgroundColor: theme.colors.foregroundMuted,
+                }}
+              />
+              <Text
+                style={{
+                  color: theme.colors.foregroundMuted,
+                  fontSize: 10,
+                  fontWeight: "700",
+                }}
+              >
+                {closedLabel} {model.root.closedCount}
+              </Text>
+            </View>
+          ) : null}
+
+          {standbyCount > 0 ? (
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 4,
+                backgroundColor: theme.colors.surface1,
+                borderWidth: 1,
+                borderStyle: "dashed",
+                borderColor: theme.colors.border,
+                borderRadius: 999,
+                paddingHorizontal: 7,
+                paddingVertical: 2,
+              }}
+            >
+              <Text
+                style={{
+                  color: theme.colors.foregroundMuted,
+                  fontSize: 10,
+                  fontWeight: "600",
+                }}
+              >
+                {standbyLabel} {standbyCount}
+              </Text>
+            </View>
+          ) : null}
         </View>
       </View>
 
-      {/* Live Topology Canvas */}
+      {/* Flow Graph Canvas */}
       <View
         style={{
-          backgroundColor: theme.colors.surface0,
+          backgroundColor: theme.colors.surface1,
           borderWidth: 1,
           borderColor: model.hasActiveFlow
             ? withAlpha(theme.colors.accent, 0.35)
@@ -1058,8 +1165,8 @@ export function TeamFlowGraph({
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={{
-            paddingHorizontal: compact ? 10 : 14,
-            paddingVertical: 14,
+            paddingHorizontal: isSimple ? 10 : compact ? 10 : 12,
+            paddingVertical: isSimple ? 9 : 11,
             flexGrow: 1,
             alignItems: "center",
           }}
@@ -1075,8 +1182,8 @@ export function TeamFlowGraph({
               status={model.root.status}
               isRoot
               delegating={model.root.delegating}
+              dense={isSimple}
               theme={theme}
-              glow={breatheGlow}
               width={rootWidth}
               accessibilityLabel={model.root.title}
               onPress={
@@ -1090,15 +1197,15 @@ export function TeamFlowGraph({
                   flexDirection: "row",
                   alignItems: "center",
                   justifyContent: "space-between",
-                  gap: 6,
+                  gap: 5,
                 }}
               >
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1, minWidth: 0 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 5, flex: 1, minWidth: 0 }}>
                   <View
                     style={{
-                      width: 22,
-                      height: 22,
-                      borderRadius: 6,
+                      width: isSimple ? 17 : 20,
+                      height: isSimple ? 17 : 20,
+                      borderRadius: 5,
                       backgroundColor: withAlpha(theme.colors.accent, 0.16),
                       borderWidth: 1,
                       borderColor: withAlpha(theme.colors.accent, 0.4),
@@ -1106,13 +1213,13 @@ export function TeamFlowGraph({
                       justifyContent: "center",
                     }}
                   >
-                    <Icon name="Cpu" size={12} color={theme.colors.accent} />
+                    <Icon name="Cpu" size={isSimple ? 10 : 11} color={theme.colors.accent} />
                   </View>
                   <Text
                     numberOfLines={1}
                     style={{
                       color: theme.colors.foreground,
-                      fontSize: 12.5,
+                      fontSize: isSimple ? 11.5 : 12,
                       fontWeight: "700",
                       flexShrink: 1,
                     }}
@@ -1121,63 +1228,100 @@ export function TeamFlowGraph({
                   </Text>
                 </View>
 
-                <FlowStatusIndicator
-                  status={model.root.status}
-                  theme={theme}
-                  standbyLabel={standbyLabel}
-                />
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                  {isSimple &&
+                  model.root.contextUtilizationPct !== null &&
+                  model.root.contextUtilizationPct >= 55 ? (
+                    <Text
+                      style={{
+                        color:
+                          model.root.contextUtilizationPct >= 75
+                            ? theme.colors.statusDanger
+                            : theme.colors.statusWarning,
+                        fontSize: 9.5,
+                        fontWeight: "700",
+                      }}
+                    >
+                      {model.root.contextUtilizationPct}%
+                    </Text>
+                  ) : null}
+                  <FlowStatusIndicator
+                    status={model.root.status}
+                    theme={theme}
+                    standbyLabel={standbyLabel}
+                    closedLabel={closedLabel}
+                  />
+                </View>
               </View>
 
-              {model.root.subtitle ? (
-                <Text
-                  numberOfLines={1}
-                  style={{
-                    color: theme.colors.foregroundMuted,
-                    fontSize: 11,
-                  }}
-                >
-                  {model.root.subtitle}
-                </Text>
-              ) : null}
-
-              <View
-                style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  flexWrap: "wrap",
-                  gap: 4,
-                }}
-              >
-                {rootModelLabel ? (
-                  <View
+              {isSimple ? (
+                model.root.subtitle || rootModelLabel ? (
+                  <Text
+                    numberOfLines={1}
                     style={{
-                      backgroundColor: theme.colors.surface2,
-                      borderRadius: 999,
-                      paddingHorizontal: 7,
-                      paddingVertical: 2,
-                      maxWidth: "100%",
+                      color: theme.colors.foregroundMuted,
+                      fontSize: 10,
                     }}
                   >
+                    {model.root.subtitle ?? rootModelLabel}
+                  </Text>
+                ) : null
+              ) : (
+                <>
+                  {model.root.subtitle ? (
                     <Text
                       numberOfLines={1}
                       style={{
                         color: theme.colors.foregroundMuted,
-                        fontSize: 10,
-                        fontWeight: "600",
+                        fontSize: 10.5,
                       }}
                     >
-                      {rootModelLabel}
+                      {model.root.subtitle}
                     </Text>
+                  ) : null}
+
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: 4,
+                    }}
+                  >
+                    {rootModelLabel ? (
+                      <View
+                        style={{
+                          backgroundColor: theme.colors.surface2,
+                          borderRadius: 999,
+                          paddingHorizontal: 6,
+                          paddingVertical: 1.5,
+                          maxWidth: "100%",
+                        }}
+                      >
+                        <Text
+                          numberOfLines={1}
+                          style={{
+                            color: theme.colors.foregroundMuted,
+                            fontSize: 9.5,
+                            fontWeight: "600",
+                          }}
+                        >
+                          {rootModelLabel}
+                        </Text>
+                      </View>
+                    ) : null}
+                    {model.root.generation > 1 ? (
+                      <SourceBadge
+                        label={t("dashboard.roleHandoff", { generation: model.root.generation })}
+                        variant="override"
+                        theme={theme}
+                      />
+                    ) : null}
                   </View>
-                ) : null}
-                {model.root.generation > 1 ? (
-                  <SourceBadge
-                    label={t("dashboard.roleHandoff", { generation: model.root.generation })}
-                    variant="override"
-                    theme={theme}
-                  />
-                ) : null}
-              </View>
+
+                  <ContextMiniBar pct={model.root.contextUtilizationPct} theme={theme} />
+                </>
+              )}
             </AnimatedFlowCardShell>
 
             {/* Center Connector Bus + Right Column Specialist Stack */}
@@ -1185,7 +1329,7 @@ export function TeamFlowGraph({
               <View
                 style={{
                   position: "relative",
-                  paddingLeft: FLOW_STEM + FLOW_BRANCH,
+                  paddingLeft: stem + branchLen,
                 }}
                 onLayout={(event) => {
                   const h = event.nativeEvent.layout.height;
@@ -1196,15 +1340,16 @@ export function TeamFlowGraph({
               >
                 <FlowConnectors
                   theme={theme}
-                  flow={dashFlow}
+                  packetClockValue={packetClockVal}
                   junctionY={junctionY}
+                  stem={stem}
+                  branchLen={branchLen}
                   branches={model.branches}
                   centers={centers}
-                  phases={activePhases}
                   rootRunning={model.root.status === "running"}
                 />
 
-                <View style={{ gap: 9 }}>
+                <View style={{ gap: isSimple ? 5 : 7 }}>
                   {model.branches.map((branch) => {
                     const modelLabel = formatModelLabel(branch.provider, branch.model);
                     const badgeLabel =
@@ -1234,9 +1379,8 @@ export function TeamFlowGraph({
                       >
                         <AnimatedFlowCardShell
                           status={branch.status}
+                          dense={isSimple}
                           theme={theme}
-                          glow={breatheGlow}
-                          phase={activePhases[branch.id]}
                           width={branchWidth}
                           accessibilityLabel={branch.title}
                           onPress={
@@ -1250,14 +1394,14 @@ export function TeamFlowGraph({
                               flexDirection: "row",
                               alignItems: "center",
                               justifyContent: "space-between",
-                              gap: 6,
+                              gap: 5,
                             }}
                           >
                             <View
                               style={{
                                 flexDirection: "row",
                                 alignItems: "center",
-                                gap: 6,
+                                gap: 5,
                                 flex: 1,
                                 minWidth: 0,
                               }}
@@ -1266,7 +1410,7 @@ export function TeamFlowGraph({
                                 numberOfLines={1}
                                 style={{
                                   color: theme.colors.foreground,
-                                  fontSize: 12,
+                                  fontSize: isSimple ? 11.5 : 12,
                                   fontWeight: "700",
                                   flexShrink: 1,
                                 }}
@@ -1295,49 +1439,77 @@ export function TeamFlowGraph({
                               ) : null}
                             </View>
 
-                            <FlowStatusIndicator
-                              status={branch.status}
-                              theme={theme}
-                              standbyLabel={standbyLabel}
-                            />
+                            <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                              {isSimple &&
+                              branch.contextUtilizationPct !== null &&
+                              branch.contextUtilizationPct >= 55 ? (
+                                <Text
+                                  style={{
+                                    color:
+                                      branch.contextUtilizationPct >= 75
+                                        ? theme.colors.statusDanger
+                                        : theme.colors.statusWarning,
+                                    fontSize: 9.5,
+                                    fontWeight: "700",
+                                  }}
+                                >
+                                  {branch.contextUtilizationPct}%
+                                </Text>
+                              ) : null}
+                              <FlowStatusIndicator
+                                status={branch.status}
+                                theme={theme}
+                                standbyLabel={standbyLabel}
+                                closedLabel={closedLabel}
+                              />
+                            </View>
                           </View>
 
-                          {branch.taskTitle ? (
-                            <Text
-                              numberOfLines={1}
-                              style={{
-                                color: theme.colors.foregroundMuted,
-                                fontSize: 11,
-                              }}
-                            >
-                              {branch.taskTitle}
-                            </Text>
+                          {!isSimple ? (
+                            <>
+                              {branch.taskTitle ? (
+                                <Text
+                                  numberOfLines={1}
+                                  style={{
+                                    color: theme.colors.foregroundMuted,
+                                    fontSize: 10.5,
+                                  }}
+                                >
+                                  {branch.taskTitle}
+                                </Text>
+                              ) : null}
+
+                              <View
+                                style={{
+                                  flexDirection: "row",
+                                  alignItems: "center",
+                                  justifyContent: "space-between",
+                                  gap: 6,
+                                }}
+                              >
+                                <Text
+                                  numberOfLines={1}
+                                  style={{
+                                    color: theme.colors.foregroundMuted,
+                                    fontSize: 10,
+                                    flexShrink: 1,
+                                  }}
+                                >
+                                  {modelLabel ?? "—"}
+                                  {branch.turnCount > 0
+                                    ? ` · ${t("dashboard.turnsLabel", { count: branch.turnCount })}`
+                                    : ""}
+                                </Text>
+                                <SourceBadge
+                                  label={badgeLabel}
+                                  variant={badgeVariant}
+                                  theme={theme}
+                                />
+                              </View>
+
+                              <ContextMiniBar pct={branch.contextUtilizationPct} theme={theme} />
+                            </>
                           ) : null}
-
-                          <View
-                            style={{
-                              flexDirection: "row",
-                              alignItems: "center",
-                              justifyContent: "space-between",
-                              gap: 6,
-                            }}
-                          >
-                            <Text
-                              numberOfLines={1}
-                              style={{
-                                color: theme.colors.foregroundMuted,
-                                fontSize: 10.5,
-                                flexShrink: 1,
-                              }}
-                            >
-                              {modelLabel ?? "—"}
-                            </Text>
-                            <SourceBadge
-                              label={badgeLabel}
-                              variant={badgeVariant}
-                              theme={theme}
-                            />
-                          </View>
                         </AnimatedFlowCardShell>
                       </View>
                     );
@@ -1350,4 +1522,4 @@ export function TeamFlowGraph({
       </View>
     </View>
   );
-}
+});
