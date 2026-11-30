@@ -1,10 +1,9 @@
 import path from "node:path";
-import type { PaseoApi } from "@getpaseo/client";
+import type { AgentPermissionRequest, AgentPermissionResponse, PaseoApi } from "./paseo-types";
 import type {
   PluginHookAgent,
   PluginTurnOutcome,
 } from "@getpaseo/plugin/server";
-import type { AgentPermissionRequest, AgentPermissionResponse } from "@getpaseo/protocol/agent-types";
 import {
   computeContextUtilizationPct,
   matchAgentToRosterMember,

@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { PaseoApi } from "@getpaseo/client";
+import type { PaseoApi } from "./paseo-types";
 import { defineAgentTool } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import type { ProviderSelection, WorkspaceAgentSummary } from "../shared/rpc";

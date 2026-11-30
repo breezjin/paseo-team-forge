@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import type { PaseoApi } from "@getpaseo/client";
+import type { PaseoApi } from "./paseo-types";
 import { resolveGlobalTeam, wouldCreateInheritanceCycle } from "../shared/inheritance";
 import {
   GlobalTeamSchema,

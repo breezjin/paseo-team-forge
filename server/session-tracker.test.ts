@@ -1,4 +1,4 @@
-import type { PaseoApi } from "@getpaseo/client";
+import type { PaseoApi } from "./paseo-types";
 import type { PluginHookAgent } from "@getpaseo/plugin/server";
 import { describe, expect, it } from "vitest";
 import type { DashboardStreamMessage } from "../shared/dashboard";
