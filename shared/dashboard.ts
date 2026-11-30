@@ -182,6 +182,31 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+function isShortAsciiToken(value: string): boolean {
+  return value.length <= 3 && /^[a-z0-9_-]+$/i.test(value);
+}
+
+function matchesToken(haystack: string, needle: string): boolean {
+  if (!needle) return false;
+  if (isShortAsciiToken(needle)) {
+    const boundary = new RegExp(`(^|[^a-z0-9])${escapeRegExp(needle)}($|[^a-z0-9])`, "i");
+    return boundary.test(haystack);
+  }
+  return haystack.includes(needle);
+}
+
+function extractPrimaryRole(roleLower: string): string {
+  const parenIndex = roleLower.search(/[(\uff08]/);
+  const raw = parenIndex >= 0 ? roleLower.slice(0, parenIndex) : roleLower;
+  return raw.trim();
+}
+
+function extractLeadingBracketTag(normalizedTitle: string): string | null {
+  const match = /^\s*[[(\u3010]([^\]\)\u3011]{1,48})[\]\)\u3011]/.exec(normalizedTitle);
+  const tag = match?.[1]?.trim();
+  return tag && tag.length >= 2 ? tag : null;
+}
+
 /**
  * Matches a delegated subagent to a Team Forge specialist roster member by title/metadata hints.
  */
@@ -190,9 +215,10 @@ export function matchAgentToRosterMember(options: {
   provider?: string | null;
   model?: string | null;
   explicitMemberId?: string | null;
+  requireLeadingTag?: boolean;
   members: readonly RosterMatchCandidate[];
 }): { id: string; role: string } | null {
-  const { title, provider, model, explicitMemberId, members } = options;
+  const { title, provider, model, explicitMemberId, requireLeadingTag = false, members } = options;
   if (members.length === 0) return null;
 
   if (explicitMemberId) {
@@ -205,29 +231,75 @@ export function matchAgentToRosterMember(options: {
   const normalizedTitle = title.trim().toLowerCase();
   if (!normalizedTitle) return null;
 
+  const leadingTag = extractLeadingBracketTag(normalizedTitle);
+  if (requireLeadingTag && !leadingTag) {
+    return null;
+  }
+
   let best: { member: RosterMatchCandidate; score: number } | null = null;
 
   for (const member of members) {
     const idLower = member.id.trim().toLowerCase();
     const roleLower = member.role.trim().toLowerCase();
+    const primaryRoleLower = extractPrimaryRole(roleLower);
     let score = 0;
 
-    if (roleLower.length >= 2 && normalizedTitle.includes(roleLower)) {
+    // 1. Explicit leading bracket tag match (e.g. "[배포관리자] ...", "[QA] ...", "[아키텍트] ...")
+    if (leadingTag) {
+      if (
+        leadingTag === idLower ||
+        leadingTag === roleLower ||
+        (primaryRoleLower.length >= 2 && leadingTag === primaryRoleLower)
+      ) {
+        score += 140 + leadingTag.length;
+      } else if (
+        primaryRoleLower.length >= 2 &&
+        (matchesToken(primaryRoleLower, leadingTag) || matchesToken(leadingTag, primaryRoleLower))
+      ) {
+        score += 120 + Math.min(leadingTag.length, primaryRoleLower.length);
+      } else if (
+        roleLower.length >= 2 &&
+        (matchesToken(roleLower, leadingTag) || matchesToken(leadingTag, roleLower))
+      ) {
+        score += 100 + leadingTag.length;
+      }
+    }
+
+    if (requireLeadingTag) {
+      if (score === 0) continue;
+    }
+
+    // 2. Full role or primary role (before parentheses) match anywhere in title
+    if (score === 0 && roleLower.length >= 2 && normalizedTitle.includes(roleLower)) {
       score += 100 + roleLower.length;
     }
 
-    if (idLower.length >= 2) {
+    if (
+      score === 0 &&
+      primaryRoleLower.length >= 2 &&
+      primaryRoleLower !== roleLower &&
+      matchesToken(normalizedTitle, primaryRoleLower)
+    ) {
+      score += 95 + primaryRoleLower.length;
+    }
+
+    if (score === 0 && idLower.length >= 2) {
       const idBoundary = new RegExp(`(^|[^a-z0-9])${escapeRegExp(idLower)}($|[^a-z0-9])`, "i");
       if (idBoundary.test(normalizedTitle)) {
         score += 80 + idLower.length;
       }
     }
 
-    // Partial significant word match on role name (e.g. "QA Reviewer" vs "QA & Code Reviewer")
+    // 3. Partial significant word match on primary role / full role (e.g. "QA Reviewer" vs "QA & Code Reviewer")
     if (score === 0 && roleLower.length >= 3) {
-      const roleWords = roleLower
+      const wordSource = primaryRoleLower.length >= 3 ? primaryRoleLower : roleLower;
+      const roleWords = wordSource
         .split(/[^a-z0-9\u00c0-\u024f\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]+/i)
-        .filter((w) => w.length >= 3 && !["and", "the", "for", "with", "senior", "lead"].includes(w));
+        .filter((w) => {
+          if (["and", "the", "for", "with", "senior", "lead"].includes(w)) return false;
+          // Allow 2+ char non-ASCII (Korean/CJK) tokens and 3+ char Latin tokens
+          return /[^\x00-\x7f]/.test(w) ? w.length >= 2 : w.length >= 3;
+        });
       if (roleWords.length > 0) {
         const matchedWords = roleWords.filter((w) => normalizedTitle.includes(w));
         if (matchedWords.length > 0 && matchedWords.length >= Math.ceil(roleWords.length * 0.6)) {

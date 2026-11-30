@@ -176,4 +176,71 @@ describe("dashboard helpers", () => {
     expect(formatDurationMs(125_000)).toBe("2m 05s");
     expect(formatDurationMs(3_720_000)).toBe("1h 02m");
   });
+
+  it("matches bilingual parenthesized roles and bracketed tags ([배포관리자], [QA], [아키텍트])", () => {
+    const members = [
+      {
+        id: "deploy-manager",
+        role: "배포관리자 (Deploy & Merge Manager)",
+        provider: "pi",
+        model: "gemini-4-neon",
+      },
+      {
+        id: "qa",
+        role: "QA (Server Tests, Dev E2E & Docs Sync)",
+        provider: "pi",
+        model: "gemini-4-neon",
+      },
+      {
+        id: "architect",
+        role: "시스템 아키텍트 (Work Booster Architecture)",
+        provider: "pi",
+        model: "gemini-4-neon",
+      },
+      {
+        id: "frontend-dev",
+        role: "프론트개발자 (React/shadcn Frontend)",
+        provider: "pi",
+        model: "gemini-4-neon",
+      },
+    ];
+
+    expect(
+      matchAgentToRosterMember({
+        title: "[배포관리자] Track 10B (#953→#954→#860) works-dev 순차배포",
+        members,
+      })?.id,
+    ).toBe("deploy-manager");
+
+    expect(
+      matchAgentToRosterMember({
+        title: "[QA] Track 10B-DOCS 사업자·사업장 한국어 도움말 갱신",
+        members,
+      })?.id,
+    ).toBe("qa");
+
+    expect(
+      matchAgentToRosterMember({
+        title: "[아키텍트] Track 10B Option A 아키텍처·스키마 설계",
+        members,
+      })?.id,
+    ).toBe("architect");
+
+    // requireLeadingTag only matches explicit leading [Role] tags, never ordinary orchestrator titles
+    expect(
+      matchAgentToRosterMember({
+        title: "다음 업무 무엇을 진행할지 보고해 (배포관리자 확인 필요)",
+        members,
+        requireLeadingTag: true,
+      }),
+    ).toBeNull();
+
+    expect(
+      matchAgentToRosterMember({
+        title: "[프론트개발자] 단독 실행 UI 수정",
+        members,
+        requireLeadingTag: true,
+      })?.id,
+    ).toBe("frontend-dev");
+  });
 });

@@ -444,4 +444,133 @@ describe("buildWorkspaceFlowModel", () => {
     const withNew = computeBranchConnectorLayout(["a", "d"], heights, 6, 34);
     expect(withNew.centers["d"]).toBe(36 + 6 + 17);
   });
+
+  it("keeps idle orchestrator as idle (delegating) while running specialist stays in its own branch", () => {
+    const workspace = makeWorkspace({
+      roster: [
+        {
+          id: "deploy-manager",
+          role: "배포관리자 (Deploy & Merge Manager)",
+          provider: "pi",
+          model: "gemini-4-neon",
+          source: "global",
+          activeSessionCount: 1,
+          runningSessionCount: 1,
+          totalSessionCount: 1,
+        },
+        {
+          id: "frontend-dev",
+          role: "프론트개발자 (React/shadcn Frontend)",
+          provider: "pi",
+          model: "gemini-4-neon",
+          source: "global",
+          activeSessionCount: 2,
+          runningSessionCount: 0,
+          totalSessionCount: 2,
+        },
+      ],
+    });
+
+    const sessions = [
+      makeSession({
+        id: "orch-wb",
+        title: "다음 업무 무엇을 진행할지 보고해",
+        status: "idle",
+        requiresAttention: false,
+      }),
+      makeSession({
+        id: "sub-deploy",
+        parentAgentId: "orch-wb",
+        title: "[배포관리자] Track 10B works-dev 순차배포",
+        matchedMemberId: "deploy-manager",
+        matchedMemberRole: "배포관리자 (Deploy & Merge Manager)",
+        status: "running",
+      }),
+      // Historical idle runs for frontend-dev should roll up into its single roster slot
+      makeSession({
+        id: "sub-fe-1",
+        parentAgentId: "orch-wb",
+        title: "[프론트개발자] UI 1차",
+        matchedMemberId: "frontend-dev",
+        matchedMemberRole: "프론트개발자 (React/shadcn Frontend)",
+        status: "idle",
+      }),
+      makeSession({
+        id: "sub-fe-2",
+        parentAgentId: "orch-wb",
+        title: "[프론트개발자] UI 2차",
+        matchedMemberId: "frontend-dev",
+        matchedMemberRole: "프론트개발자 (React/shadcn Frontend)",
+        status: "idle",
+      }),
+    ];
+
+    const trees = buildSessionTrees(sessions);
+    const model = buildWorkspaceFlowModel({
+      workspace,
+      sessions,
+      trees,
+      orchestratorLabel: "오케스트레이터",
+    });
+
+    // Orchestrator stays idle (not falsely running!), with delegating=true and runningCount=1
+    expect(model.root.sessionId).toBe("orch-wb");
+    expect(model.root.status).toBe("idle");
+    expect(model.root.delegating).toBe(true);
+    expect(model.root.runningCount).toBe(1);
+
+    // Deploy manager is the running branch with its task title
+    const deployBranch = model.branches.find((b) => b.id === "member:deploy-manager");
+    expect(deployBranch?.status).toBe("running");
+    expect(deployBranch?.sessionId).toBe("sub-deploy");
+    expect(deployBranch?.taskTitle).toBe("[배포관리자] Track 10B works-dev 순차배포");
+
+    // Duplicate historical idle sessions for frontend-dev are NOT duplicated into unmatched branches
+    expect(model.branches.filter((b) => b.id.startsWith("session:sub-fe"))).toHaveLength(0);
+    expect(model.branches).toHaveLength(2);
+  });
+
+  it("never promotes a running matched specialist into the orchestrator root when no orchestrator session exists", () => {
+    const workspace = makeWorkspace({
+      roster: [
+        {
+          id: "deploy-manager",
+          role: "배포관리자 (Deploy & Merge Manager)",
+          provider: "pi",
+          model: "gemini-4-neon",
+          source: "global",
+          activeSessionCount: 1,
+          runningSessionCount: 1,
+          totalSessionCount: 1,
+        },
+      ],
+    });
+
+    const sessions = [
+      makeSession({
+        id: "standalone-deploy",
+        parentAgentId: null,
+        title: "[배포관리자] 단독 배포",
+        matchedMemberId: "deploy-manager",
+        matchedMemberRole: "배포관리자 (Deploy & Merge Manager)",
+        status: "running",
+      }),
+    ];
+
+    const model = buildWorkspaceFlowModel({
+      workspace,
+      sessions,
+      trees: buildSessionTrees(sessions),
+      orchestratorLabel: "오케스트레이터",
+    });
+
+    expect(model.root.sessionId).toBeNull();
+    expect(model.root.status).toBe("idle");
+    expect(model.root.delegating).toBe(true);
+    expect(model.root.runningCount).toBe(1);
+
+    const deployBranch = model.branches.find((b) => b.id === "member:deploy-manager");
+    expect(deployBranch?.status).toBe("running");
+    expect(deployBranch?.sessionId).toBe("standalone-deploy");
+  });
 });

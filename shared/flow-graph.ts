@@ -273,15 +273,27 @@ export function buildWorkspaceFlowModel(options: {
 
   const allTreeSessions = trees.length > 0 ? flattenTreeChildren(trees) : sessions;
 
-  // Orchestrator candidates include both top-level roots and handoff continuation generations
+  // Orchestrator candidates are top-level non-specialist sessions (never promote a matched specialist!)
   const orchestratorCandidates = allTreeSessions.filter(
     (s) => !s.parentAgentId && !s.matchedMemberId,
   );
-  const fallbackRoots =
-    orchestratorCandidates.length > 0
-      ? orchestratorCandidates
-      : allTreeSessions.filter((s) => !s.parentAgentId);
-  const rootSession = pickBestSession(fallbackRoots);
+  // If any active (running/attention) subagent references an orchestrator candidate as its parent,
+  // prefer that delegating parent over arbitrary idle root sessions.
+  const activeParentIds = new Set(
+    allTreeSessions
+      .filter((s) => {
+        if (!s.parentAgentId) return false;
+        const st = classifyFlowSessionStatus(s);
+        return st === "running" || st === "attention";
+      })
+      .map((s) => s.parentAgentId!),
+  );
+  const delegatingCandidates = orchestratorCandidates.filter((s) =>
+    activeParentIds.has(s.id),
+  );
+  const rootSession = pickBestSession(
+    delegatingCandidates.length > 0 ? delegatingCandidates : orchestratorCandidates,
+  );
 
   const rootSessionId = rootSession?.id ?? null;
 
@@ -297,8 +309,13 @@ export function buildWorkspaceFlowModel(options: {
       (s) => s.matchedMemberId === member.id,
     );
     const best = pickBestSession(matchedSessions);
-    if (best) {
-      usedSessionIds.add(best.id);
+    // Mark the primary matched session AND historical idle/closed runs for this member as represented,
+    // while allowing additional concurrently running/attention parallel sessions to appear separately.
+    for (const s of matchedSessions) {
+      const st = classifyFlowSessionStatus(s);
+      if (s.id === best?.id || (st !== "running" && st !== "attention")) {
+        usedSessionIds.add(s.id);
+      }
     }
 
     let status: FlowNodeStatus = "standby";
@@ -388,11 +405,9 @@ export function buildWorkspaceFlowModel(options: {
   const closedBranches = branches.filter((b) => b.status === "closed").length;
   const rootStatus: FlowNodeStatus = rootSession
     ? classifyFlowSessionStatus(rootSession)
-    : runningBranches > 0
-      ? "running"
-      : workspace?.totalSessionCount && workspace.totalSessionCount > 0
-        ? "idle"
-        : "standby";
+    : runningBranches > 0 || (workspace?.totalSessionCount ?? 0) > 0
+      ? "idle"
+      : "standby";
 
   const root: FlowRootNode = {
     id: rootSessionId ?? `orchestrator:${workspace?.workspaceId ?? "default"}`,

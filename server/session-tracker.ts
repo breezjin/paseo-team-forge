@@ -31,6 +31,7 @@ interface AgentLiveTelemetry {
   pendingPermissionIds: Set<string>;
   lastKnownTitle: string | null;
   lastKnownWorkspaceId: string | null;
+  lastKnownParentAgentId: string | null;
   lastKnownTeamId: string | null;
   lastKnownTeamName: string | null;
   lastKnownProvider: string | null;
@@ -129,6 +130,29 @@ function parseGeneration(metadata: Record<string, unknown> | undefined): number 
   return 1;
 }
 
+/**
+ * Extracts parent agent linkage across Paseo runtime surfaces:
+ * - `PluginHookAgent.parentAgentId` (lifecycle hook payloads)
+ * - `AgentSnapshot.labels["paseo.parent-agent-id"]` (listAgents RPC snapshots)
+ * - metadata / nested `parentAgent.id` / hook telemetry cache fallbacks
+ */
+function extractParentAgentId(
+  agent: Record<string, unknown>,
+  labels: Record<string, unknown> | undefined,
+  metadata: Record<string, unknown> | undefined,
+  tracked: AgentLiveTelemetry | undefined,
+): string | null {
+  return (
+    readString(agent.parentAgentId) ??
+    readString(readRecord(agent.parentAgent)?.id) ??
+    readString(labels?.["paseo.parent-agent-id"]) ??
+    readString(labels?.["parentAgentId"]) ??
+    readString(metadata?.["paseo.parent-agent-id"]) ??
+    tracked?.lastKnownParentAgentId ??
+    null
+  );
+}
+
 export interface BuildDashboardSnapshotOptions {
   paseo: PaseoApi;
   workspaceId?: string;
@@ -187,6 +211,7 @@ export class TeamForgeSessionTracker {
         pendingPermissionIds: new Set<string>(),
         lastKnownTitle: null,
         lastKnownWorkspaceId: null,
+        lastKnownParentAgentId: null,
         lastKnownTeamId: null,
         lastKnownTeamName: null,
         lastKnownProvider: null,
@@ -199,9 +224,15 @@ export class TeamForgeSessionTracker {
 
   private syncMetadata(entry: AgentLiveTelemetry, agent: PluginHookAgent): void {
     const metadata = readRecord(agent.metadata);
+    const labels = readRecord((agent as unknown as Record<string, unknown>).labels);
     if (agent.title) entry.lastKnownTitle = agent.title;
     if (agent.workspaceId) entry.lastKnownWorkspaceId = agent.workspaceId;
     if (agent.provider) entry.lastKnownProvider = agent.provider;
+    const parentId =
+      readString(agent.parentAgentId) ??
+      readString(labels?.["paseo.parent-agent-id"]) ??
+      readString(metadata?.["paseo.parent-agent-id"]);
+    if (parentId) entry.lastKnownParentAgentId = parentId;
     const teamId = readString(metadata?.["teamForge.teamId"]);
     const teamName = readString(metadata?.["teamForge.teamName"]);
     if (teamId) entry.lastKnownTeamId = teamId;
@@ -658,10 +689,9 @@ export class TeamForgeSessionTracker {
         ? effectiveTeamByWorkspaceId.get(resolvedWorkspaceId) ?? null
         : null;
 
-      const parentAgentId =
-        readString(agent.parentAgentId) ??
-        readString(readRecord(agent.parentAgent)?.id) ??
-        null;
+      const tracked = this.telemetry.get(id);
+      const labels = readRecord(agent.labels);
+      const parentAgentId = extractParentAgentId(agent, labels, metadata, tracked);
       const handoffFromAgentId = readString(metadata?.[HANDOFF_METADATA_KEYS.fromAgentId]);
       const handoffGeneration = parseGeneration(metadata);
       const explicitHandoffEnabled = readBoolean(metadata?.[HANDOFF_METADATA_KEYS.enabled]);
@@ -684,8 +714,8 @@ export class TeamForgeSessionTracker {
 
       const isSubagent = Boolean(parentAgentId) && !handoffFromAgentId;
       const explicitMemberId = readString(metadata?.["teamForge.memberId"]);
-      const matchedMember =
-        effectiveTeam && (isSubagent || explicitMemberId)
+      const matchedMember = effectiveTeam
+        ? isSubagent || explicitMemberId
           ? matchAgentToRosterMember({
               title,
               provider,
@@ -693,12 +723,20 @@ export class TeamForgeSessionTracker {
               explicitMemberId,
               members: effectiveTeam.members,
             })
-          : null;
+          : !handoffFromAgentId
+            ? matchAgentToRosterMember({
+                title,
+                provider,
+                model,
+                members: effectiveTeam.members,
+                requireLeadingTag: true,
+              })
+            : null
+        : null;
 
       const pendingPermissionsRaw = Array.isArray(agent.pendingPermissions)
         ? agent.pendingPermissions
         : [];
-      const tracked = this.telemetry.get(id);
       if (tracked && model) {
         tracked.lastKnownModel = model;
       }

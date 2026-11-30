@@ -252,4 +252,109 @@ describe("TeamForgeSessionTracker", () => {
     expect(snapshot.summary.totalTokens).toBe(72_000);
     expect(snapshot.summary.totalCostUsd).toBeCloseTo(0.4, 5);
   });
+
+  it("extracts parentAgentId from Paseo labels['paseo.parent-agent-id'] and matches bilingual Korean specialist roles", async () => {
+    const tracker = new TeamForgeSessionTracker();
+    const workBoosterTeam: EffectiveTeam = {
+      globalTeamId: "work-booster",
+      globalTeamName: "Work Booster",
+      inheritanceChain: ["work-booster"],
+      orchestrator: {
+        provider: "pi",
+        model: "gemini-4-neon",
+        basePrompt: "Coordinate",
+      },
+      handoff: {
+        enabled: true,
+        preserveTeamRoster: true,
+        defaultTargetProvider: "pi",
+        defaultTargetModel: "gemini-4-neon",
+        source: "global",
+      },
+      domainContext: { summary: "", rules: [], files: [], loadedFiles: [] },
+      excludedMemberIds: [],
+      warnings: [],
+      members: [
+        {
+          id: "deploy-manager",
+          role: "배포관리자 (Deploy & Merge Manager)",
+          provider: "pi",
+          model: "gemini-4-neon",
+          prompt: "Deploy",
+          source: "global",
+        },
+        {
+          id: "qa",
+          role: "QA (Server Tests, Dev E2E & Docs Sync)",
+          provider: "pi",
+          model: "gemini-4-neon",
+          prompt: "QA",
+          source: "global",
+        },
+      ],
+    };
+
+    const mockPaseo = {
+      workspaces: {
+        list: async () => ({
+          entries: [
+            { id: "ws-wb", name: "워크부스터", directory: "/tmp/boostree-works" },
+          ],
+        }),
+      },
+      agents: {
+        list: async () => ({
+          entries: [
+            {
+              agent: {
+                id: "orch-wb",
+                workspaceId: "ws-wb",
+                title: "다음 업무 무엇을 진행할지 보고해",
+                provider: "pi",
+                model: "gemini-4-neon",
+                status: "idle",
+                labels: {},
+              },
+            },
+            {
+              agent: {
+                id: "sub-deploy",
+                workspaceId: "ws-wb",
+                title: "[배포관리자] Track 10B (#953→#954→#860) works-dev 순차배포",
+                provider: "pi",
+                model: "gemini-4-neon",
+                status: "running",
+                // Real Paseo AgentSnapshot carries parent linkage in labels, not top-level parentAgentId
+                labels: {
+                  "paseo.parent-server-id": "srv_1",
+                  "paseo.parent-agent-id": "orch-wb",
+                },
+              },
+            },
+          ],
+        }),
+      },
+    } as unknown as PaseoApi;
+
+    const snapshot = await tracker.buildSnapshot({
+      paseo: mockPaseo,
+      resolveTeam: async () => ({ effectiveTeam: workBoosterTeam }),
+    });
+
+    const orch = snapshot.sessions.find((s) => s.id === "orch-wb")!;
+    const deploy = snapshot.sessions.find((s) => s.id === "sub-deploy")!;
+
+    expect(orch.parentAgentId).toBeNull();
+    expect(orch.matchedMemberId).toBeNull();
+    expect(orch.status).toBe("idle");
+
+    expect(deploy.parentAgentId).toBe("orch-wb");
+    expect(deploy.matchedMemberId).toBe("deploy-manager");
+    expect(deploy.matchedMemberRole).toBe("배포관리자 (Deploy & Merge Manager)");
+    expect(deploy.status).toBe("running");
+
+    const deployRoster = snapshot.workspaces[0].roster.find((m) => m.id === "deploy-manager");
+    expect(deployRoster?.runningSessionCount).toBe(1);
+    expect(snapshot.summary.subagentSessions).toBe(1);
+  });
 });
