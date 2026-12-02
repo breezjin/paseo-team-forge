@@ -357,4 +357,108 @@ describe("TeamForgeSessionTracker", () => {
     expect(deployRoster?.runningSessionCount).toBe(1);
     expect(snapshot.summary.subagentSessions).toBe(1);
   });
+
+  it("clears finished attention on stale subsessions after TTL while preserving full session history", async () => {
+    const tracker = new TeamForgeSessionTracker();
+    const nowMs = Date.parse("2026-01-01T00:15:00.000Z");
+
+    const mockPaseo = {
+      workspaces: {
+        list: async () => ({
+          entries: [{ id: "ws-ttl", name: "TTL Workspace", directory: "/tmp/ttl-ws" }],
+        }),
+      },
+      agents: {
+        list: async () => ({
+          entries: [
+            {
+              agent: {
+                id: "orch-root",
+                workspaceId: "ws-ttl",
+                title: "Orchestrator",
+                provider: "claude",
+                model: "claude-opus-4-6",
+                status: "idle",
+                requiresAttention: true,
+                attentionReason: "finished",
+                lastActivityAt: "2026-01-01T00:00:00.000Z", // 15m ago, root -> stays attention
+                labels: {},
+              },
+            },
+            {
+              agent: {
+                id: "sub-stale",
+                workspaceId: "ws-ttl",
+                title: "Old Finished Specialist",
+                provider: "codex",
+                model: "gpt-5.3-codex",
+                status: "idle",
+                requiresAttention: true,
+                attentionReason: "finished",
+                attentionTimestamp: "2026-01-01T00:05:00.000Z", // 10m ago >= 5m -> cleared
+                lastActivityAt: "2026-01-01T00:05:00.000Z",
+                labels: { "paseo.parent-agent-id": "orch-root" },
+              },
+            },
+            {
+              agent: {
+                id: "sub-fresh",
+                workspaceId: "ws-ttl",
+                title: "Just Finished Specialist",
+                provider: "codex",
+                model: "gpt-5.3-codex",
+                status: "idle",
+                requiresAttention: true,
+                attentionReason: "finished",
+                attentionTimestamp: "2026-01-01T00:13:00.000Z", // 2m ago < 5m -> stays attention
+                lastActivityAt: "2026-01-01T00:13:00.000Z",
+                labels: { "paseo.parent-agent-id": "orch-root" },
+              },
+            },
+            {
+              agent: {
+                id: "sub-perm",
+                workspaceId: "ws-ttl",
+                title: "Permission Waiting Specialist",
+                provider: "codex",
+                model: "gpt-5.3-codex",
+                status: "idle",
+                requiresAttention: true,
+                attentionReason: "permission",
+                pendingPermissions: [{ id: "perm-1" }],
+                lastActivityAt: "2026-01-01T00:00:00.000Z", // 15m ago, permission -> stays attention
+                labels: { "paseo.parent-agent-id": "orch-root" },
+              },
+            },
+          ],
+        }),
+      },
+    } as unknown as PaseoApi;
+
+    const snapshot = await tracker.buildSnapshot({
+      paseo: mockPaseo,
+      subsessionFinishedTtlMs: 5 * 60_000,
+      nowMs,
+      resolveTeam: async () => ({ effectiveTeam: null }),
+    });
+
+    // All 4 sessions remain in snapshot history
+    expect(snapshot.sessions).toHaveLength(4);
+
+    const orch = snapshot.sessions.find((s) => s.id === "orch-root")!;
+    const stale = snapshot.sessions.find((s) => s.id === "sub-stale")!;
+    const fresh = snapshot.sessions.find((s) => s.id === "sub-fresh")!;
+    const perm = snapshot.sessions.find((s) => s.id === "sub-perm")!;
+
+    expect(orch.requiresAttention).toBe(true);
+    expect(stale.status).toBe("idle");
+    expect(stale.requiresAttention).toBe(false);
+    expect(stale.attentionReason).toBeNull();
+    expect(fresh.requiresAttention).toBe(true);
+    expect(fresh.attentionReason).toBe("finished");
+    expect(perm.requiresAttention).toBe(true);
+
+    expect(snapshot.summary.attentionSessions).toBe(3);
+    expect(snapshot.workspaces[0].attentionCount).toBe(3);
+  });
 });

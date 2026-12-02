@@ -50,6 +50,11 @@ export const ko: TeamForgeLocaleResource = {
     savedBanner: "설정이 저장되었습니다.",
     resetBanner: "설정이 기본값으로 초기화되었습니다.",
     loadError: "설정을 불러오지 못했습니다: {{error}}",
+    subsessionTtlTitle: "미확인 완료 서브세션 자동 숨김",
+    subsessionTtlSubtitle: "완료된 스페셜리스트 서브세션을 일정 시간 동안 확인하지 않으면 완료 알림 표시를 자동으로 숨깁니다. 권한 요청, 오류, 오케스트레이터 및 전체 세션 히스토리는 유지됩니다.",
+    subsessionTtlMinutes: "{{minutes}}분",
+    subsessionTtlHour: "1시간",
+    subsessionTtlNever: "확인할 때까지 유지",
   },
   picker: {
     providerModel: "프로바이더 / 모델",

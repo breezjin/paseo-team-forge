@@ -48,6 +48,11 @@ export const en = {
     savedBanner: "Preferences saved.",
     resetBanner: "Preferences reset to defaults.",
     loadError: "Could not load preferences: {{error}}",
+    subsessionTtlTitle: "Auto-Hide Unchecked Finished Subsessions",
+    subsessionTtlSubtitle: "Automatically clear the completion notice for finished specialist subsessions after this duration. Permission prompts, errors, orchestrators, and full session history are never hidden.",
+    subsessionTtlMinutes: "{{minutes}} min",
+    subsessionTtlHour: "1 hour",
+    subsessionTtlNever: "Keep until checked",
   },
   picker: {
     providerModel: "Provider / Model",

@@ -50,6 +50,11 @@ export const zhCN: TeamForgeLocaleResource = {
     savedBanner: "偏好设置已保存。",
     resetBanner: "偏好设置已恢复默认。",
     loadError: "无法加载偏好设置：{{error}}",
+    subsessionTtlTitle: "自动隐藏未查看的已完成子会话",
+    subsessionTtlSubtitle: "已完成的专家子会话超过设定时间未查看时，自动隐藏完成提醒标识。权限请求、错误、编排器以及完整会话历史记录均会保留。",
+    subsessionTtlMinutes: "{{minutes}} 分钟",
+    subsessionTtlHour: "1 小时",
+    subsessionTtlNever: "查看前保持显示",
   },
   picker: {
     providerModel: "提供商 / 模型",

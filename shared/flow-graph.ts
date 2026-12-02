@@ -1,8 +1,10 @@
-import type {
-  DashboardAgentSession,
-  DashboardRosterMember,
-  DashboardWorkspaceSummary,
-  SessionTreeNode,
+import {
+  hasEffectiveAttention,
+  type DashboardAgentSession,
+  type DashboardRosterMember,
+  type DashboardWorkspaceSummary,
+  type SessionTreeNode,
+  type StaleSubsessionCheckInput,
 } from "./dashboard";
 
 export type FlowNodeStatus = "running" | "attention" | "idle" | "closed" | "standby";
@@ -81,23 +83,20 @@ export function withAlpha(color: string, alpha: number): string {
   return trimmed;
 }
 
-export function classifyFlowSessionStatus(session: {
-  status: string;
-  requiresAttention?: boolean;
-  pendingPermissionCount?: number;
-}): FlowNodeStatus {
+export function classifyFlowSessionStatus(
+  session: StaleSubsessionCheckInput,
+  options?: { subsessionFinishedTtlMs?: number; nowMs?: number },
+): FlowNodeStatus {
   if (session.status === "running" || session.status === "initializing") {
     return "running";
   }
-  if (
-    session.status === "error" ||
-    session.requiresAttention ||
-    (session.pendingPermissionCount ?? 0) > 0
-  ) {
-    return "attention";
-  }
   if (session.status === "closed") {
     return "closed";
+  }
+  const ttlMs = options?.subsessionFinishedTtlMs ?? 0;
+  const nowMs = options?.nowMs ?? Date.now();
+  if (hasEffectiveAttention(session, ttlMs, nowMs)) {
+    return "attention";
   }
   return "idle";
 }
@@ -193,12 +192,15 @@ function branchDisplayPriority(status: FlowNodeStatus): number {
   }
 }
 
-function pickBestSession(sessions: DashboardAgentSession[]): DashboardAgentSession | null {
+function pickBestSession(
+  sessions: DashboardAgentSession[],
+  classifyOptions?: { subsessionFinishedTtlMs?: number; nowMs?: number },
+): DashboardAgentSession | null {
   if (sessions.length === 0) return null;
   const sorted = [...sessions].sort((a, b) => {
     const statusDiff =
-      statusPriority(classifyFlowSessionStatus(b)) -
-      statusPriority(classifyFlowSessionStatus(a));
+      statusPriority(classifyFlowSessionStatus(b, classifyOptions)) -
+      statusPriority(classifyFlowSessionStatus(a, classifyOptions));
     if (statusDiff !== 0) return statusDiff;
     const genDiff = b.handoffGeneration - a.handoffGeneration;
     if (genDiff !== 0) return genDiff;
@@ -268,8 +270,18 @@ export function buildWorkspaceFlowModel(options: {
   sessions: DashboardAgentSession[];
   trees: SessionTreeNode[];
   orchestratorLabel: string;
+  subsessionFinishedTtlMs?: number;
+  nowMs?: number;
 }): WorkspaceFlowModel {
-  const { workspace, sessions, trees, orchestratorLabel } = options;
+  const {
+    workspace,
+    sessions,
+    trees,
+    orchestratorLabel,
+    subsessionFinishedTtlMs,
+    nowMs,
+  } = options;
+  const classifyOptions = { subsessionFinishedTtlMs, nowMs };
 
   const allTreeSessions = trees.length > 0 ? flattenTreeChildren(trees) : sessions;
 
@@ -283,7 +295,7 @@ export function buildWorkspaceFlowModel(options: {
     allTreeSessions
       .filter((s) => {
         if (!s.parentAgentId) return false;
-        const st = classifyFlowSessionStatus(s);
+        const st = classifyFlowSessionStatus(s, classifyOptions);
         return st === "running" || st === "attention";
       })
       .map((s) => s.parentAgentId!),
@@ -293,6 +305,7 @@ export function buildWorkspaceFlowModel(options: {
   );
   const rootSession = pickBestSession(
     delegatingCandidates.length > 0 ? delegatingCandidates : orchestratorCandidates,
+    classifyOptions,
   );
 
   const rootSessionId = rootSession?.id ?? null;
@@ -308,11 +321,11 @@ export function buildWorkspaceFlowModel(options: {
     const matchedSessions = branchSessions.filter(
       (s) => s.matchedMemberId === member.id,
     );
-    const best = pickBestSession(matchedSessions);
+    const best = pickBestSession(matchedSessions, classifyOptions);
     // Mark the primary matched session AND historical idle/closed runs for this member as represented,
     // while allowing additional concurrently running/attention parallel sessions to appear separately.
     for (const s of matchedSessions) {
-      const st = classifyFlowSessionStatus(s);
+      const st = classifyFlowSessionStatus(s, classifyOptions);
       if (s.id === best?.id || (st !== "running" && st !== "attention")) {
         usedSessionIds.add(s.id);
       }
@@ -320,7 +333,7 @@ export function buildWorkspaceFlowModel(options: {
 
     let status: FlowNodeStatus = "standby";
     if (best) {
-      status = classifyFlowSessionStatus(best);
+      status = classifyFlowSessionStatus(best, classifyOptions);
     } else if (member.runningSessionCount > 0) {
       status = "running";
     } else if (member.activeSessionCount > 0) {
@@ -364,8 +377,8 @@ export function buildWorkspaceFlowModel(options: {
     .filter((s) => !usedSessionIds.has(s.id))
     .sort((a, b) => {
       const statusDiff =
-        statusPriority(classifyFlowSessionStatus(b)) -
-        statusPriority(classifyFlowSessionStatus(a));
+        statusPriority(classifyFlowSessionStatus(b, classifyOptions)) -
+        statusPriority(classifyFlowSessionStatus(a, classifyOptions));
       if (statusDiff !== 0) return statusDiff;
       return (
         (Date.parse(b.lastActivityAt ?? b.updatedAt ?? "") || 0) -
@@ -385,7 +398,7 @@ export function buildWorkspaceFlowModel(options: {
           : null,
       provider: session.provider,
       model: session.model,
-      status: classifyFlowSessionStatus(session),
+      status: classifyFlowSessionStatus(session, classifyOptions),
       source: isHandoff ? "handoff" : "subagent",
       runningCount:
         session.status === "running" || session.status === "initializing" ? 1 : 0,
@@ -404,7 +417,7 @@ export function buildWorkspaceFlowModel(options: {
   const attentionBranches = branches.filter((b) => b.status === "attention").length;
   const closedBranches = branches.filter((b) => b.status === "closed").length;
   const rootStatus: FlowNodeStatus = rootSession
-    ? classifyFlowSessionStatus(rootSession)
+    ? classifyFlowSessionStatus(rootSession, classifyOptions)
     : runningBranches > 0 || (workspace?.totalSessionCount ?? 0) > 0
       ? "idle"
       : "standby";

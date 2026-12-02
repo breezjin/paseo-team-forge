@@ -14,6 +14,9 @@ import {
   formatCompactTokens,
   formatCostUsd,
   formatDurationMs,
+  hasEffectiveAttention,
+  isPendingFinishedSubsession,
+  isStaleFinishedSubsession,
   type DashboardAgentSession,
   type DashboardEvent,
   type DashboardEventKind,
@@ -168,26 +171,48 @@ const SessionNodeCard = memo(function SessionNodeCard({
   onOpenAgent,
   onRequestHandoff,
 }: SessionNodeCardProps) {
-  const { t } = useTeamForgeI18n();
+  const { t, subsessionFinishedTtlMs } = useTeamForgeI18n();
   const { session: baseSession, relation, depth, children } = node;
 
   // Overlay Paseo's reactive per-agent client state for 0ms status/attention reactivity
   const liveAgent = useAgent(baseSession.id);
   const session: DashboardAgentSession = liveAgent
-    ? {
-        ...baseSession,
-        status: liveAgent.status,
-        title: liveAgent.title ?? baseSession.title,
-        provider: liveAgent.provider ?? baseSession.provider,
-        model: liveAgent.model ?? baseSession.model,
-        requiresAttention:
-          liveAgent.requiresAttention ||
-          baseSession.pendingPermissionCount > 0 ||
-          liveAgent.status === "error",
-        attentionReason: liveAgent.attentionReason ?? baseSession.attentionReason,
-        backgroundWorkCount: liveAgent.backgroundWork.count,
-        lastActivityAt: liveAgent.lastActivityAt ?? liveAgent.updatedAt ?? baseSession.lastActivityAt,
-      }
+    ? (() => {
+        const rawAttentionReason = liveAgent.attentionReason ?? baseSession.attentionReason;
+        const lastActivityAt =
+          liveAgent.lastActivityAt ?? liveAgent.updatedAt ?? baseSession.lastActivityAt;
+        const attentionInput = {
+          status: liveAgent.status,
+          requiresAttention:
+            liveAgent.requiresAttention ||
+            baseSession.pendingPermissionCount > 0 ||
+            liveAgent.status === "error",
+          attentionReason: rawAttentionReason,
+          attentionTimestamp: baseSession.attentionTimestamp ?? null,
+          pendingPermissionCount: baseSession.pendingPermissionCount,
+          parentAgentId: liveAgent.parentAgentId ?? baseSession.parentAgentId,
+          labels: liveAgent.labels,
+          matchedMemberId: baseSession.matchedMemberId,
+          handoffFromAgentId: baseSession.handoffFromAgentId,
+          lastActivityAt,
+          updatedAt: liveAgent.updatedAt ?? baseSession.updatedAt,
+        };
+        const staleFinished = isStaleFinishedSubsession(
+          attentionInput,
+          subsessionFinishedTtlMs,
+        );
+        return {
+          ...baseSession,
+          status: liveAgent.status,
+          title: liveAgent.title ?? baseSession.title,
+          provider: liveAgent.provider ?? baseSession.provider,
+          model: liveAgent.model ?? baseSession.model,
+          requiresAttention: hasEffectiveAttention(attentionInput, subsessionFinishedTtlMs),
+          attentionReason: staleFinished ? null : rawAttentionReason,
+          backgroundWorkCount: liveAgent.backgroundWork.count,
+          lastActivityAt,
+        };
+      })()
     : baseSession;
 
   const statusColor = getStatusColor(
@@ -794,7 +819,7 @@ export function SessionDashboardView({
   onOpenWorkspace,
   onRequestHandoff,
 }: SessionDashboardViewProps) {
-  const { t } = useTeamForgeI18n();
+  const { t, subsessionFinishedTtlMs } = useTeamForgeI18n();
   const queryClient = useQueryClient();
   const getDashboard = useRpc(getSessionDashboardRpc);
 
@@ -809,12 +834,21 @@ export function SessionDashboardView({
   const [expandedStandbyByWs, setExpandedStandbyByWs] = useState<Record<string, boolean>>({});
   const [showAllEvents, setShowAllEvents] = useState(false);
   const [liveEvents, setLiveEvents] = useState<DashboardEvent[]>([]);
+  const [expiryNowMs, setExpiryNowMs] = useState(() => Date.now());
 
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const queryKey = useMemo(
-    () => ["teamForge", "dashboard", workspaceId ?? "global", includeBackground, includeClosed] as const,
-    [workspaceId, includeBackground, includeClosed],
+    () =>
+      [
+        "teamForge",
+        "dashboard",
+        workspaceId ?? "global",
+        includeBackground,
+        includeClosed,
+        subsessionFinishedTtlMs,
+      ] as const,
+    [workspaceId, includeBackground, includeClosed, subsessionFinishedTtlMs],
   );
 
   // Memoized filter objects so useAgents subscriptions remain stable across renders
@@ -832,18 +866,44 @@ export function SessionDashboardView({
   );
   const attentionAgentsFilter = useMemo(
     () => ({
-      where: (a: { workspaceId?: string | null; status: string; requiresAttention?: boolean }) =>
+      where: (a: {
+        workspaceId?: string | null;
+        status: string;
+        requiresAttention?: boolean;
+        attentionReason?: string | null;
+        parentAgentId?: string | null;
+        labels?: Readonly<Record<string, string>>;
+        lastActivityAt?: string | null;
+        updatedAt?: string | null;
+      }) =>
         (!workspaceId || a.workspaceId === workspaceId) &&
-        a.status !== "closed" &&
-        (Boolean(a.requiresAttention) || a.status === "error"),
+        hasEffectiveAttention(a, subsessionFinishedTtlMs, expiryNowMs),
     }),
-    [workspaceId],
+    [workspaceId, subsessionFinishedTtlMs, expiryNowMs],
+  );
+  const pendingFinishedSubsessionsFilter = useMemo(
+    () => ({
+      where: (a: {
+        workspaceId?: string | null;
+        status: string;
+        requiresAttention?: boolean;
+        attentionReason?: string | null;
+        parentAgentId?: string | null;
+        labels?: Readonly<Record<string, string>>;
+        lastActivityAt?: string | null;
+        updatedAt?: string | null;
+      }) =>
+        (!workspaceId || a.workspaceId === workspaceId) &&
+        isPendingFinishedSubsession(a, subsessionFinishedTtlMs, expiryNowMs),
+    }),
+    [workspaceId, subsessionFinishedTtlMs, expiryNowMs],
   );
 
   // Reactive Paseo client agent counts so state transitions trigger immediate snapshot refreshes
   const liveAllRefs = useAgents(allAgentsFilter);
   const liveRunningRefs = useAgents(runningAgentsFilter);
   const liveAttentionRefs = useAgents(attentionAgentsFilter);
+  const livePendingFinishedRefs = useAgents(pendingFinishedSubsessionsFilter);
 
   const scheduleRefetch = useCallback(() => {
     if (refreshTimerRef.current) return;
@@ -907,7 +967,40 @@ export function SessionDashboardView({
     }
   }, [clientSig, scheduleRefetch]);
 
-  const sessions = dashboardQuery.data?.sessions ?? [];
+  const rawSessions = dashboardQuery.data?.sessions ?? [];
+  const sessions = useMemo(
+    () =>
+      subsessionFinishedTtlMs <= 0
+        ? rawSessions
+        : rawSessions.map((s) => {
+            if (!isStaleFinishedSubsession(s, subsessionFinishedTtlMs, expiryNowMs)) {
+              return s;
+            }
+            return {
+              ...s,
+              requiresAttention: false,
+              attentionReason: null,
+            };
+          }),
+    [rawSessions, subsessionFinishedTtlMs, expiryNowMs],
+  );
+
+  const hasPendingFinishedSubsession = useMemo(() => {
+    if (subsessionFinishedTtlMs <= 0) return false;
+    if (livePendingFinishedRefs.length > 0) return true;
+    return rawSessions.some((s) =>
+      isPendingFinishedSubsession(s, subsessionFinishedTtlMs, expiryNowMs),
+    );
+  }, [rawSessions, livePendingFinishedRefs.length, subsessionFinishedTtlMs, expiryNowMs]);
+
+  // Lightweight 30s tick ONLY while an unacknowledged finished subsession is awaiting auto-dismiss
+  useEffect(() => {
+    if (!hasPendingFinishedSubsession || subsessionFinishedTtlMs <= 0) return;
+    const timer = setInterval(() => {
+      setExpiryNowMs(Date.now());
+    }, 30_000);
+    return () => clearInterval(timer);
+  }, [hasPendingFinishedSubsession, subsessionFinishedTtlMs]);
 
   // Merge streamed live events with snapshot events, deduplicated by id
   const mergedEvents = useMemo<DashboardEvent[]>(() => {
@@ -930,7 +1023,14 @@ export function SessionDashboardView({
       totalSessions: base?.totalSessions ?? sessions.length,
       teamForgeSessions: base?.teamForgeSessions ?? 0,
       runningSessions: Math.max(base?.runningSessions ?? 0, liveRunningRefs.length),
-      attentionSessions: Math.max(base?.attentionSessions ?? 0, liveAttentionRefs.length),
+      attentionSessions: Math.max(
+        sessions.filter(
+          (s) =>
+            s.status !== "closed" &&
+            (s.requiresAttention || s.pendingPermissionCount > 0 || s.status === "error"),
+        ).length,
+        liveAttentionRefs.length,
+      ),
       errorSessions: base?.errorSessions ?? 0,
       idleSessions: base?.idleSessions ?? 0,
       closedSessions,
@@ -1141,7 +1241,10 @@ export function SessionDashboardView({
               ? s.status === "closed"
                 ? "closed"
                 : "idle"
-              : classifyFlowSessionStatus(s);
+              : classifyFlowSessionStatus(s, {
+                  subsessionFinishedTtlMs,
+                  nowMs: expiryNowMs,
+                });
 
         if (isAcknowledgedCompletedFlowStatus(effectiveStatus)) {
           completedCount += 1;
@@ -1158,7 +1261,7 @@ export function SessionDashboardView({
       liveActiveGroups: groupsWithLiveWork,
       liveCompletedSessionCount: completedCount,
     };
-  }, [workspaceGroups, liveStatusSets]);
+  }, [workspaceGroups, liveStatusSets, subsessionFinishedTtlMs, expiryNowMs]);
 
   const formatRelativeTime = useCallback(
     (iso: string | null): string => {
@@ -1435,6 +1538,8 @@ export function SessionDashboardView({
           compact={compact}
           density={viewDensity}
           showCompleted={showCompletedInLive}
+          subsessionFinishedTtlMs={subsessionFinishedTtlMs}
+          nowMs={expiryNowMs}
           onOpenAgent={onOpenAgent}
         />
       </SectionCard>

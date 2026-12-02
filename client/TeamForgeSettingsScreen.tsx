@@ -1,7 +1,11 @@
 import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { useState } from "react";
 import { ScrollView, Text, View } from "react-native";
-import { LOCALE_BY_CODE, LOCALE_CATALOG } from "../shared/settings";
+import {
+  LOCALE_BY_CODE,
+  LOCALE_CATALOG,
+  SUBSESSION_FINISHED_TTL_PRESETS,
+} from "../shared/settings";
 import { useTeamForgeI18n } from "./i18n";
 import { ActionButton, ErrorBanner, SectionCard, SourceBadge } from "./ui-parts";
 
@@ -11,6 +15,11 @@ export function TeamForgeSettingsScreen({ theme }: PluginSurfaceProps) {
 
   const paseoNative = LOCALE_BY_CODE[i18n.paseoLocale].nativeName;
   const activeUiNative = LOCALE_BY_CODE[i18n.locale].nativeName;
+  const formatTtlLabel = (minutes: number): string => {
+    if (minutes <= 0) return i18n.t("settings.subsessionTtlNever");
+    if (minutes === 60) return i18n.t("settings.subsessionTtlHour");
+    return i18n.t("settings.subsessionTtlMinutes", { minutes });
+  };
 
   return (
     <ScrollView
@@ -128,6 +137,38 @@ export function TeamForgeSettingsScreen({ theme }: PluginSurfaceProps) {
               theme={theme}
               onPress={async () => {
                 const ok = await i18n.setPromptLanguage(item.code);
+                if (ok) setNotice(i18n.t("settings.savedBanner"));
+              }}
+            />
+          ))}
+        </View>
+      </SectionCard>
+
+      <SectionCard
+        title={i18n.t("settings.subsessionTtlTitle")}
+        subtitle={i18n.t("settings.subsessionTtlSubtitle")}
+        trailing={
+          <SourceBadge
+            label={formatTtlLabel(i18n.subsessionFinishedTtlMinutes)}
+            variant={i18n.subsessionFinishedTtlMinutes > 0 ? "accent" : "neutral"}
+            theme={theme}
+          />
+        }
+        theme={theme}
+      >
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+          {SUBSESSION_FINISHED_TTL_PRESETS.map((minutes) => (
+            <ActionButton
+              key={minutes}
+              label={formatTtlLabel(minutes)}
+              variant={
+                i18n.subsessionFinishedTtlMinutes === minutes ? "primary" : "secondary"
+              }
+              compact
+              disabled={i18n.saving || i18n.settingsStatus !== "ready"}
+              theme={theme}
+              onPress={async () => {
+                const ok = await i18n.setSubsessionFinishedTtlMinutes(minutes);
                 if (ok) setNotice(i18n.t("settings.savedBanner"));
               }}
             />

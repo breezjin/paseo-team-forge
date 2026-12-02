@@ -70,9 +70,23 @@ export function normalizeLocale(raw?: string | null): SupportedLocale {
   return "en";
 }
 
+export const DEFAULT_SUBSESSION_FINISHED_TTL_MINUTES = 5;
+export const SUBSESSION_FINISHED_TTL_PRESETS = [1, 3, 5, 15, 30, 60, 0] as const;
+
 export const TeamForgeSettingsSchema = z.object({
   uiLanguage: z.enum(["auto", ...SUPPORTED_LOCALES]).default("auto"),
   promptLanguage: z.enum(["match-ui", ...SUPPORTED_LOCALES]).default("match-ui"),
+  /**
+   * Minutes after which an unacknowledged finished subsession automatically settles into idle
+   * (clearing its finished-attention indicator in Live Flow, Spotlight, and sidebar badges,
+   * while keeping full session history intact). 0 disables auto-dismiss.
+   */
+  subsessionFinishedTtlMinutes: z
+    .number()
+    .int()
+    .min(0)
+    .max(1440)
+    .default(DEFAULT_SUBSESSION_FINISHED_TTL_MINUTES),
 });
 
 export type TeamForgeSettings = z.infer<typeof TeamForgeSettingsSchema>;
@@ -80,7 +94,19 @@ export type TeamForgeSettings = z.infer<typeof TeamForgeSettingsSchema>;
 export const DEFAULT_TEAM_FORGE_SETTINGS: TeamForgeSettings = {
   uiLanguage: "auto",
   promptLanguage: "match-ui",
+  subsessionFinishedTtlMinutes: DEFAULT_SUBSESSION_FINISHED_TTL_MINUTES,
 };
+
+export function resolveSubsessionFinishedTtlMs(
+  settings: Partial<TeamForgeSettings> | null | undefined,
+): number {
+  const minutes =
+    typeof settings?.subsessionFinishedTtlMinutes === "number" &&
+    Number.isFinite(settings.subsessionFinishedTtlMinutes)
+      ? Math.max(0, Math.floor(settings.subsessionFinishedTtlMinutes))
+      : DEFAULT_SUBSESSION_FINISHED_TTL_MINUTES;
+  return minutes <= 0 ? 0 : minutes * 60_000;
+}
 
 export const teamForgeSettings = defineSettings({
   id: "preferences",

@@ -50,6 +50,11 @@ export const es: TeamForgeLocaleResource = {
     savedBanner: "Preferencias guardadas.",
     resetBanner: "Preferencias restablecidas a los valores predeterminados.",
     loadError: "No se pudieron cargar las preferencias: {{error}}",
+    subsessionTtlTitle: "Ocultar automáticamente subsesiones finalizadas sin revisar",
+    subsessionTtlSubtitle: "Oculta automáticamente el aviso de finalización de subsesiones especialistas tras este tiempo. Los permisos, errores, orquestadores y el historial completo permanecen visibles.",
+    subsessionTtlMinutes: "{{minutes}} min",
+    subsessionTtlHour: "1 hora",
+    subsessionTtlNever: "Mantener hasta revisar",
   },
   picker: {
     providerModel: "Proveedor / Modelo",

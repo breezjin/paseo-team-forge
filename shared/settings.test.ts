@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 import {
+  DEFAULT_SUBSESSION_FINISHED_TTL_MINUTES,
   DEFAULT_TEAM_FORGE_SETTINGS,
   LOCALE_BY_CODE,
   LOCALE_CATALOG,
@@ -8,6 +9,7 @@ import {
   TeamForgeSettingsSchema,
   normalizeLocale,
   resolvePromptLocale,
+  resolveSubsessionFinishedTtlMs,
   resolveUiLocale,
 } from "./settings";
 
@@ -49,7 +51,21 @@ describe("shared/settings", () => {
     assert.deepEqual(TeamForgeSettingsSchema.parse({}), DEFAULT_TEAM_FORGE_SETTINGS);
     assert.deepEqual(
       TeamForgeSettingsSchema.parse({ uiLanguage: "ko", promptLanguage: "ja" }),
-      { uiLanguage: "ko", promptLanguage: "ja" },
+      {
+        uiLanguage: "ko",
+        promptLanguage: "ja",
+        subsessionFinishedTtlMinutes: DEFAULT_SUBSESSION_FINISHED_TTL_MINUTES,
+      },
+    );
+    assert.equal(resolveSubsessionFinishedTtlMs({ subsessionFinishedTtlMinutes: 15 }), 15 * 60_000);
+    assert.equal(resolveSubsessionFinishedTtlMs({ subsessionFinishedTtlMinutes: 0 }), 0);
+    assert.equal(
+      resolveSubsessionFinishedTtlMs(null),
+      DEFAULT_SUBSESSION_FINISHED_TTL_MINUTES * 60_000,
+    );
+    assert.equal(
+      TeamForgeSettingsSchema.safeParse({ subsessionFinishedTtlMinutes: -1 }).success,
+      false,
     );
     assert.equal(
       TeamForgeSettingsSchema.safeParse({ uiLanguage: "de" }).success,

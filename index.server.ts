@@ -49,6 +49,7 @@ import {
 } from "./server/team-generator";
 import {
   resolvePromptLocale,
+  resolveSubsessionFinishedTtlMs,
   teamForgeSettings,
   type SupportedLocale,
 } from "./shared/settings";
@@ -110,6 +111,18 @@ export default function contribute(server: PluginServerContext) {
       // Fallback to default English if settings are not yet ready
     }
     return "en";
+  };
+
+  const readSubsessionFinishedTtlMs = async (): Promise<number> => {
+    try {
+      const state = await preferences.read();
+      if (state.status === "ready") {
+        return resolveSubsessionFinishedTtlMs(state.values);
+      }
+    } catch {
+      // Fallback to default TTL if settings are not yet ready
+    }
+    return resolveSubsessionFinishedTtlMs(null);
   };
 
   // Ensure storage dir exists immediately on startup (fallback seed if empty).
@@ -413,11 +426,13 @@ export default function contribute(server: PluginServerContext) {
     getSessionDashboardRpc,
     async ({ workspaceId, includeClosed, includeBackground }, context) => {
       await ensureCatalogSeeded(context.paseo);
+      const subsessionFinishedTtlMs = await readSubsessionFinishedTtlMs();
       return sessionTracker.buildSnapshot({
         paseo: context.paseo,
         workspaceId,
         includeClosed,
         includeBackground,
+        subsessionFinishedTtlMs,
       });
     },
   );

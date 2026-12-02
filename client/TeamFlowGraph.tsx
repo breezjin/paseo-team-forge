@@ -864,21 +864,61 @@ function AnimatedFlowCardShell({
  */
 const LiveStatusProbe = memo(function LiveStatusProbe({
   sessionId,
+  matchedMemberId,
+  handoffFromAgentId,
+  pendingPermissionCount,
+  attentionTimestamp,
+  subsessionFinishedTtlMs,
+  nowMs,
   onStatus,
 }: {
   sessionId: string;
+  matchedMemberId: string | null;
+  handoffFromAgentId: string | null;
+  pendingPermissionCount: number;
+  attentionTimestamp: string | null;
+  subsessionFinishedTtlMs: number;
+  nowMs: number;
   onStatus: (sessionId: string, status: FlowNodeStatus) => void;
 }) {
   const liveAgent = useAgent(sessionId);
 
   useEffect(() => {
     if (!liveAgent) return;
-    const nextStatus = classifyFlowSessionStatus({
-      status: liveAgent.status,
-      requiresAttention: liveAgent.requiresAttention,
-    });
+    const nextStatus = classifyFlowSessionStatus(
+      {
+        status: liveAgent.status,
+        requiresAttention: liveAgent.requiresAttention,
+        attentionReason: liveAgent.attentionReason,
+        attentionTimestamp,
+        pendingPermissionCount,
+        parentAgentId: liveAgent.parentAgentId,
+        labels: liveAgent.labels,
+        matchedMemberId,
+        handoffFromAgentId,
+        lastActivityAt: liveAgent.lastActivityAt,
+        updatedAt: liveAgent.updatedAt,
+      },
+      { subsessionFinishedTtlMs, nowMs },
+    );
     onStatus(sessionId, nextStatus);
-  }, [sessionId, liveAgent?.status, liveAgent?.requiresAttention, onStatus]);
+  }, [
+    sessionId,
+    liveAgent?.status,
+    liveAgent?.requiresAttention,
+    liveAgent?.attentionReason,
+    liveAgent?.parentAgentId,
+    liveAgent?.labels,
+    liveAgent?.lastActivityAt,
+    liveAgent?.updatedAt,
+    matchedMemberId,
+    handoffFromAgentId,
+    pendingPermissionCount,
+    attentionTimestamp,
+    subsessionFinishedTtlMs,
+    nowMs,
+    onStatus,
+  ]);
 
   return null;
 });
@@ -891,6 +931,8 @@ export interface TeamFlowGraphProps {
   compact: boolean;
   density?: FlowDensity;
   showCompleted?: boolean;
+  subsessionFinishedTtlMs?: number;
+  nowMs?: number;
   onOpenAgent?: (agentId: string) => void;
 }
 
@@ -902,9 +944,20 @@ export const TeamFlowGraph = memo(function TeamFlowGraph({
   compact,
   density = "simple",
   showCompleted = true,
+  subsessionFinishedTtlMs = 0,
+  nowMs,
   onOpenAgent,
 }: TeamFlowGraphProps) {
   const { t } = useTeamForgeI18n();
+  const effectiveNowMs = nowMs ?? Date.now();
+
+  const sessionById = useMemo(() => {
+    const map = new Map<string, DashboardAgentSession>();
+    for (const s of sessions) {
+      map.set(s.id, s);
+    }
+    return map;
+  }, [sessions]);
 
   const baseModel = useMemo(
     () =>
@@ -913,8 +966,10 @@ export const TeamFlowGraph = memo(function TeamFlowGraph({
         sessions,
         trees,
         orchestratorLabel: t("dashboard.roleOrchestrator"),
+        subsessionFinishedTtlMs,
+        nowMs: effectiveNowMs,
       }),
-    [workspace, sessions, trees, t],
+    [workspace, sessions, trees, t, subsessionFinishedTtlMs, effectiveNowMs],
   );
 
   // Instant client-side status overrides from useAgent() subscriptions
@@ -1045,9 +1100,22 @@ export const TeamFlowGraph = memo(function TeamFlowGraph({
   return (
     <View style={{ gap: isSimple ? 6 : 8 }}>
       {/* Live status probes for active/non-closed sessions */}
-      {probeSessionIds.map((sid) => (
-        <LiveStatusProbe key={sid} sessionId={sid} onStatus={handleLiveStatus} />
-      ))}
+      {probeSessionIds.map((sid) => {
+        const meta = sessionById.get(sid);
+        return (
+          <LiveStatusProbe
+            key={sid}
+            sessionId={sid}
+            matchedMemberId={meta?.matchedMemberId ?? null}
+            handoffFromAgentId={meta?.handoffFromAgentId ?? null}
+            pendingPermissionCount={meta?.pendingPermissionCount ?? 0}
+            attentionTimestamp={meta?.attentionTimestamp ?? null}
+            subsessionFinishedTtlMs={subsessionFinishedTtlMs}
+            nowMs={effectiveNowMs}
+            onStatus={handleLiveStatus}
+          />
+        );
+      })}
 
       {/* Header row with clear status legend pills */}
       <View

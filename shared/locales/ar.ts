@@ -50,6 +50,11 @@ export const ar: TeamForgeLocaleResource = {
     savedBanner: "تم حفظ التفضيلات.",
     resetBanner: "تمت إعادة التفضيلات إلى الإعدادات الافتراضية.",
     loadError: "تعذر تحميل التفضيلات: {{error}}",
+    subsessionTtlTitle: "إخفاء الجلسات الفرعية المكتملة غير المفحوصة تلقائياً",
+    subsessionTtlSubtitle: "يمسح مؤشر اكتمال الجلسات الفرعية المتخصصة تلقائياً بعد هذه المدة. تبقى طلبات الأذونات والأخطاء والمنسقون وسجل الجلسات الكامل مرئياً دائماً.",
+    subsessionTtlMinutes: "{{minutes}} د",
+    subsessionTtlHour: "ساعة واحدة",
+    subsessionTtlNever: "الإبقاء حتى الفحص",
   },
   picker: {
     providerModel: "المزود / النموذج",

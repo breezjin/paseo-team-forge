@@ -50,6 +50,11 @@ export const ja: TeamForgeLocaleResource = {
     savedBanner: "設定を保存しました。",
     resetBanner: "設定をデフォルトに戻しました。",
     loadError: "設定を読み込めませんでした: {{error}}",
+    subsessionTtlTitle: "未確認の完了サブセッションを自動非表示",
+    subsessionTtlSubtitle: "完了したスペシャリストのサブセッションが一定時間確認されない場合、完了通知表示を自動で隠します。権限承認・エラー・オーケストレーターおよび全履歴は常に保持されます。",
+    subsessionTtlMinutes: "{{minutes}}分",
+    subsessionTtlHour: "1時間",
+    subsessionTtlNever: "確認するまで表示",
   },
   picker: {
     providerModel: "プロバイダー / モデル",

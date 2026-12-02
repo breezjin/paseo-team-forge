@@ -6,6 +6,8 @@ import type {
 } from "@getpaseo/plugin/server";
 import {
   computeContextUtilizationPct,
+  hasEffectiveAttention,
+  isStaleFinishedSubsession,
   matchAgentToRosterMember,
   type AgentUsageMetrics,
   type DashboardAgentSession,
@@ -158,6 +160,13 @@ export interface BuildDashboardSnapshotOptions {
   workspaceId?: string;
   includeClosed?: boolean;
   includeBackground?: boolean;
+  /**
+   * Milliseconds after which an unacknowledged finished subsession automatically settles into idle
+   * (clearing its finished-attention indicator while keeping full session history intact).
+   * 0 or omitted disables auto-dismiss.
+   */
+  subsessionFinishedTtlMs?: number;
+  nowMs?: number;
   resolveTeam?: (cwd: string) => Promise<{ effectiveTeam: EffectiveTeam | null }>;
 }
 
@@ -549,6 +558,8 @@ export class TeamForgeSessionTracker {
       workspaceId: scopedWorkspaceId,
       includeClosed = true,
       includeBackground = true,
+      subsessionFinishedTtlMs = 0,
+      nowMs = Date.now(),
       resolveTeam = (cwd: string) => resolveWorkspaceTeam(cwd),
     } = options;
 
@@ -754,13 +765,41 @@ export class TeamForgeSessionTracker {
           ? readString(agent.lastActivityAt) ?? readString(agent.updatedAt)
           : null);
 
-      const attentionReason =
+      const rawAttentionReason =
         readString(agent.attentionReason) ??
         (pendingPermissionCount > 0 ? "permission" : status === "error" ? "error" : null);
-      const requiresAttention =
+      const attentionTimestamp = readString(agent.attentionTimestamp);
+      const rawRequiresAttention =
         readBoolean(agent.requiresAttention) === true ||
         pendingPermissionCount > 0 ||
         status === "error";
+
+      const updatedAt = readString(agent.updatedAt);
+      const lastActivityAt = readString(agent.lastActivityAt) ?? updatedAt;
+
+      const attentionInput = {
+        status,
+        requiresAttention: rawRequiresAttention,
+        attentionReason: rawAttentionReason,
+        attentionTimestamp,
+        pendingPermissionCount,
+        parentAgentId,
+        matchedMemberId: matchedMember?.id ?? null,
+        handoffFromAgentId,
+        lastActivityAt,
+        updatedAt,
+      };
+      const isStaleFinished = isStaleFinishedSubsession(
+        attentionInput,
+        subsessionFinishedTtlMs,
+        nowMs,
+      );
+      const requiresAttention = hasEffectiveAttention(
+        attentionInput,
+        subsessionFinishedTtlMs,
+        nowMs,
+      );
+      const attentionReason = isStaleFinished ? null : rawAttentionReason;
 
       const backgroundWork = readRecord(agent.backgroundWork);
       const backgroundWorkCount = Math.max(0, Math.floor(readNumber(backgroundWork?.count) ?? 0));
@@ -779,10 +818,11 @@ export class TeamForgeSessionTracker {
         backgroundWorkCount,
         parentAgentId,
         createdAt: readString(agent.createdAt),
-        updatedAt: readString(agent.updatedAt),
-        lastActivityAt: readString(agent.lastActivityAt) ?? readString(agent.updatedAt),
+        updatedAt,
+        lastActivityAt,
         requiresAttention,
         attentionReason,
+        attentionTimestamp,
         pendingPermissionCount,
         lastError: extractLastError(agent.lastError),
         teamId,

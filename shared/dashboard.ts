@@ -59,6 +59,7 @@ export const DashboardAgentSessionSchema = z.object({
   lastActivityAt: z.string().nullable(),
   requiresAttention: z.boolean(),
   attentionReason: z.string().nullable(),
+  attentionTimestamp: z.string().nullable().optional(),
   pendingPermissionCount: z.number().int().min(0),
   lastError: z.string().nullable(),
   teamId: z.string().nullable(),
@@ -471,4 +472,98 @@ export function formatDurationMs(ms: number | null | undefined): string {
   const hours = Math.floor(minutes / 60);
   const remMinutes = minutes % 60;
   return `${hours}h ${String(remMinutes).padStart(2, "0")}m`;
+}
+
+export interface StaleSubsessionCheckInput {
+  status: string;
+  requiresAttention?: boolean;
+  attentionReason?: string | null;
+  attentionTimestamp?: string | null;
+  pendingPermissionCount?: number;
+  parentAgentId?: string | null;
+  labels?: Readonly<Record<string, string>> | null;
+  matchedMemberId?: string | null;
+  handoffFromAgentId?: string | null;
+  lastActivityAt?: string | null;
+  updatedAt?: string | null;
+}
+
+/**
+ * Returns true when an unacknowledged finished subsession (not an orchestrator/handoff root,
+ * not waiting on permissions, and not errored) has exceeded the configured finished-notice TTL.
+ * Stale finished subsessions settle into normal idle history instead of remaining flagged as attention.
+ */
+export function isStaleFinishedSubsession(
+  session: StaleSubsessionCheckInput,
+  ttlMs: number,
+  nowMs = Date.now(),
+): boolean {
+  if (!Number.isFinite(ttlMs) || ttlMs <= 0) return false;
+  if (session.handoffFromAgentId) return false;
+
+  const isSubsession = Boolean(
+    session.parentAgentId ||
+      session.labels?.["paseo.parent-agent-id"] ||
+      session.matchedMemberId,
+  );
+  if (!isSubsession) return false;
+
+  if (session.status !== "idle") return false;
+  if (!session.requiresAttention) return false;
+  if ((session.pendingPermissionCount ?? 0) > 0) return false;
+  if (session.attentionReason && session.attentionReason !== "finished") {
+    return false;
+  }
+
+  const completedAtIso =
+    session.attentionTimestamp ?? session.lastActivityAt ?? session.updatedAt ?? null;
+  if (!completedAtIso) return false;
+
+  const completedAtMs = Date.parse(completedAtIso);
+  if (!Number.isFinite(completedAtMs)) return false;
+
+  return nowMs - completedAtMs >= ttlMs;
+}
+
+/**
+ * True when a session is still awaiting an unacknowledged finished-subsession TTL expiry
+ * (used to decide whether lightweight client expiry polling is needed).
+ */
+export function isPendingFinishedSubsession(
+  session: StaleSubsessionCheckInput,
+  ttlMs: number,
+  nowMs = Date.now(),
+): boolean {
+  if (!Number.isFinite(ttlMs) || ttlMs <= 0) return false;
+  if (session.handoffFromAgentId) return false;
+
+  const isSubsession = Boolean(
+    session.parentAgentId ||
+      session.labels?.["paseo.parent-agent-id"] ||
+      session.matchedMemberId,
+  );
+  if (!isSubsession) return false;
+  if (session.status !== "idle") return false;
+  if (!session.requiresAttention) return false;
+  if ((session.pendingPermissionCount ?? 0) > 0) return false;
+  if (session.attentionReason && session.attentionReason !== "finished") return false;
+
+  return !isStaleFinishedSubsession(session, ttlMs, nowMs);
+}
+
+/**
+ * Computes whether a session currently requires user attention after applying the
+ * stale finished-subsession auto-dismiss rule.
+ */
+export function hasEffectiveAttention(
+  session: StaleSubsessionCheckInput,
+  ttlMs: number,
+  nowMs = Date.now(),
+): boolean {
+  if (session.status === "closed") return false;
+  if (session.status === "error" || (session.pendingPermissionCount ?? 0) > 0) {
+    return true;
+  }
+  if (!session.requiresAttention) return false;
+  return !isStaleFinishedSubsession(session, ttlMs, nowMs);
 }

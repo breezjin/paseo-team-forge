@@ -5,6 +5,9 @@ import {
   formatCompactTokens,
   formatCostUsd,
   formatDurationMs,
+  hasEffectiveAttention,
+  isPendingFinishedSubsession,
+  isStaleFinishedSubsession,
   matchAgentToRosterMember,
   type DashboardAgentSession,
 } from "./dashboard";
@@ -242,5 +245,106 @@ describe("dashboard helpers", () => {
         requireLeadingTag: true,
       })?.id,
     ).toBe("frontend-dev");
+  });
+
+  it("auto-dismisses stale unacknowledged finished subsessions after TTL while protecting orchestrators, permissions, and errors", () => {
+    const nowMs = Date.parse("2026-01-01T00:10:00.000Z");
+    const ttlMs = 5 * 60_000;
+
+    // 1. Stale finished subsession (8 min old >= 5 min TTL) -> auto-dismissed
+    const staleSub = makeSession({
+      id: "sub-stale",
+      parentAgentId: "orch-1",
+      status: "idle",
+      requiresAttention: true,
+      attentionReason: "finished",
+      lastActivityAt: "2026-01-01T00:02:00.000Z",
+    });
+    expect(isStaleFinishedSubsession(staleSub, ttlMs, nowMs)).toBe(true);
+    expect(hasEffectiveAttention(staleSub, ttlMs, nowMs)).toBe(false);
+    expect(isPendingFinishedSubsession(staleSub, ttlMs, nowMs)).toBe(false);
+
+    // 2. Fresh finished subsession (2 min old < 5 min TTL) -> still attention + pending expiry
+    const freshSub = makeSession({
+      id: "sub-fresh",
+      parentAgentId: "orch-1",
+      status: "idle",
+      requiresAttention: true,
+      attentionReason: "finished",
+      lastActivityAt: "2026-01-01T00:08:00.000Z",
+    });
+    expect(isStaleFinishedSubsession(freshSub, ttlMs, nowMs)).toBe(false);
+    expect(hasEffectiveAttention(freshSub, ttlMs, nowMs)).toBe(true);
+    expect(isPendingFinishedSubsession(freshSub, ttlMs, nowMs)).toBe(true);
+
+    // 3. Label-linked Paseo subsession (parent in labels["paseo.parent-agent-id"]) -> auto-dismissed
+    expect(
+      isStaleFinishedSubsession(
+        {
+          status: "idle",
+          requiresAttention: true,
+          attentionReason: "finished",
+          parentAgentId: null,
+          labels: { "paseo.parent-agent-id": "orch-1" },
+          lastActivityAt: "2026-01-01T00:01:00.000Z",
+        },
+        ttlMs,
+        nowMs,
+      ),
+    ).toBe(true);
+
+    // 4. Root orchestrator finished 1 hour ago -> NEVER auto-dismissed
+    const rootOrch = makeSession({
+      id: "orch-1",
+      parentAgentId: null,
+      matchedMemberId: null,
+      status: "idle",
+      requiresAttention: true,
+      attentionReason: "finished",
+      lastActivityAt: "2025-12-31T23:00:00.000Z",
+    });
+    expect(isStaleFinishedSubsession(rootOrch, ttlMs, nowMs)).toBe(false);
+    expect(hasEffectiveAttention(rootOrch, ttlMs, nowMs)).toBe(true);
+
+    // 5. Handoff continuation orchestrator -> NEVER auto-dismissed
+    const handoffOrch = makeSession({
+      id: "orch-2",
+      parentAgentId: "orch-1",
+      handoffFromAgentId: "orch-1",
+      status: "idle",
+      requiresAttention: true,
+      attentionReason: "finished",
+      lastActivityAt: "2025-12-31T23:00:00.000Z",
+    });
+    expect(isStaleFinishedSubsession(handoffOrch, ttlMs, nowMs)).toBe(false);
+    expect(hasEffectiveAttention(handoffOrch, ttlMs, nowMs)).toBe(true);
+
+    // 6. Subsession awaiting permission or errored -> NEVER auto-dismissed
+    const permSub = makeSession({
+      id: "sub-perm",
+      parentAgentId: "orch-1",
+      status: "idle",
+      requiresAttention: true,
+      attentionReason: "permission",
+      pendingPermissionCount: 1,
+      lastActivityAt: "2025-12-31T23:00:00.000Z",
+    });
+    expect(isStaleFinishedSubsession(permSub, ttlMs, nowMs)).toBe(false);
+    expect(hasEffectiveAttention(permSub, ttlMs, nowMs)).toBe(true);
+
+    const errSub = makeSession({
+      id: "sub-err",
+      parentAgentId: "orch-1",
+      status: "error",
+      requiresAttention: true,
+      attentionReason: "error",
+      lastActivityAt: "2025-12-31T23:00:00.000Z",
+    });
+    expect(isStaleFinishedSubsession(errSub, ttlMs, nowMs)).toBe(false);
+    expect(hasEffectiveAttention(errSub, ttlMs, nowMs)).toBe(true);
+
+    // 7. Disabled TTL (0) -> NEVER auto-dismissed
+    expect(isStaleFinishedSubsession(staleSub, 0, nowMs)).toBe(false);
+    expect(hasEffectiveAttention(staleSub, 0, nowMs)).toBe(true);
   });
 });

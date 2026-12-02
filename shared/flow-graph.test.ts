@@ -573,4 +573,52 @@ describe("buildWorkspaceFlowModel", () => {
     expect(deployBranch?.status).toBe("running");
     expect(deployBranch?.sessionId).toBe("standalone-deploy");
   });
+
+  it("hides stale unacknowledged finished subsessions in Live Flow after TTL while keeping them in completed/history view", () => {
+    const nowMs = Date.parse("2026-01-01T00:10:00.000Z");
+    const workspace = makeWorkspace();
+    const sessions = [
+      makeSession({ id: "orch-1", status: "running", requiresAttention: false }),
+      makeSession({
+        id: "sub-stale",
+        parentAgentId: "orch-1",
+        title: "Stale Done Subagent",
+        status: "idle",
+        requiresAttention: true,
+        attentionReason: "finished",
+        lastActivityAt: "2026-01-01T00:01:00.000Z", // 9m ago
+      }),
+      makeSession({
+        id: "sub-fresh",
+        parentAgentId: "orch-1",
+        title: "Fresh Done Subagent",
+        status: "idle",
+        requiresAttention: true,
+        attentionReason: "finished",
+        lastActivityAt: "2026-01-01T00:08:00.000Z", // 2m ago
+      }),
+    ];
+
+    const model = buildWorkspaceFlowModel({
+      workspace,
+      sessions,
+      trees: buildSessionTrees(sessions),
+      orchestratorLabel: "Orchestrator",
+      subsessionFinishedTtlMs: 5 * 60_000,
+      nowMs,
+    });
+
+    const staleBranch = model.branches.find((b) => b.sessionId === "sub-stale");
+    const freshBranch = model.branches.find((b) => b.sessionId === "sub-fresh");
+    expect(staleBranch?.status).toBe("idle");
+    expect(freshBranch?.status).toBe("attention");
+
+    const filteredLive = filterWorkspaceFlowModel(model, { showCompleted: false });
+    expect(filteredLive.model.branches.some((b) => b.sessionId === "sub-stale")).toBe(false);
+    expect(filteredLive.model.branches.some((b) => b.sessionId === "sub-fresh")).toBe(true);
+    expect(filteredLive.hiddenCompletedCount).toBe(1);
+
+    const withHistory = filterWorkspaceFlowModel(model, { showCompleted: true });
+    expect(withHistory.model.branches.some((b) => b.sessionId === "sub-stale")).toBe(true);
+  });
 });

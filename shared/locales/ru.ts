@@ -50,6 +50,11 @@ export const ru: TeamForgeLocaleResource = {
     savedBanner: "Настройки сохранены.",
     resetBanner: "Настройки сброшены по умолчанию.",
     loadError: "Не удалось загрузить настройки: {{error}}",
+    subsessionTtlTitle: "Автоскрытие непросмотренных завершённых подсессий",
+    subsessionTtlSubtitle: "Автоматически скрывает индикатор завершения для подсессий специалистов по истечении этого времени. Запросы разрешений, ошибки, оркестраторы и полная история всегда сохраняются.",
+    subsessionTtlMinutes: "{{minutes}} мин",
+    subsessionTtlHour: "1 час",
+    subsessionTtlNever: "Показывать до просмотра",
   },
   picker: {
     providerModel: "Провайдер / Модель",
