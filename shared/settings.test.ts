@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 import {
+  DEFAULT_AUTO_CLEANUP_AGE_HOURS,
+  DEFAULT_AUTO_CLEANUP_ENABLED,
+  DEFAULT_AUTO_CLEANUP_INTERVAL_MINUTES,
+  DEFAULT_AUTO_CLEANUP_KEEP_RECENT,
   DEFAULT_SUBSESSION_FINISHED_TTL_MINUTES,
   DEFAULT_TEAM_FORGE_SETTINGS,
   LOCALE_BY_CODE,
@@ -8,6 +12,7 @@ import {
   SUPPORTED_LOCALES,
   TeamForgeSettingsSchema,
   normalizeLocale,
+  resolveAutoCleanupSettings,
   resolvePromptLocale,
   resolveSubsessionFinishedTtlMs,
   resolveUiLocale,
@@ -55,7 +60,34 @@ describe("shared/settings", () => {
         uiLanguage: "ko",
         promptLanguage: "ja",
         subsessionFinishedTtlMinutes: DEFAULT_SUBSESSION_FINISHED_TTL_MINUTES,
+        autoCleanupSubsessions: DEFAULT_AUTO_CLEANUP_ENABLED,
+        autoCleanupAgeHours: DEFAULT_AUTO_CLEANUP_AGE_HOURS,
+        autoCleanupIntervalMinutes: DEFAULT_AUTO_CLEANUP_INTERVAL_MINUTES,
+        autoCleanupKeepRecentPerWorkspace: DEFAULT_AUTO_CLEANUP_KEEP_RECENT,
       },
+    );
+    const resolvedCleanup = resolveAutoCleanupSettings({
+      autoCleanupSubsessions: true,
+      autoCleanupAgeHours: 12,
+      autoCleanupIntervalMinutes: 30,
+      autoCleanupKeepRecentPerWorkspace: 5,
+    });
+    assert.deepEqual(resolvedCleanup, {
+      enabled: true,
+      maxAgeHours: 12,
+      maxAgeMs: 12 * 3_600_000,
+      intervalMinutes: 30,
+      intervalMs: 30 * 60_000,
+      keepRecentPerWorkspace: 5,
+    });
+    assert.equal(resolveAutoCleanupSettings(null).enabled, false);
+    assert.equal(
+      TeamForgeSettingsSchema.safeParse({ autoCleanupAgeHours: 0 }).success,
+      false,
+    );
+    assert.equal(
+      TeamForgeSettingsSchema.safeParse({ autoCleanupIntervalMinutes: 1 }).success,
+      false,
     );
     assert.equal(resolveSubsessionFinishedTtlMs({ subsessionFinishedTtlMinutes: 15 }), 15 * 60_000);
     assert.equal(resolveSubsessionFinishedTtlMs({ subsessionFinishedTtlMinutes: 0 }), 0);

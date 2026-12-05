@@ -1,7 +1,11 @@
-import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
+import { type PluginSurfaceProps, useRpc } from "@getpaseo/plugin/client";
 import { useState } from "react";
 import { ScrollView, Text, View } from "react-native";
+import { cleanupSubsessionsRpc, type CleanupSubsessionsResult } from "../shared/rpc";
 import {
+  AUTO_CLEANUP_AGE_HOURS_PRESETS,
+  AUTO_CLEANUP_INTERVAL_MINUTES_PRESETS,
+  AUTO_CLEANUP_KEEP_RECENT_PRESETS,
   LOCALE_BY_CODE,
   LOCALE_CATALOG,
   SUBSESSION_FINISHED_TTL_PRESETS,
@@ -11,7 +15,11 @@ import { ActionButton, ErrorBanner, SectionCard, SourceBadge } from "./ui-parts"
 
 export function TeamForgeSettingsScreen({ theme }: PluginSurfaceProps) {
   const i18n = useTeamForgeI18n();
+  const runCleanupRpc = useRpc(cleanupSubsessionsRpc);
   const [notice, setNotice] = useState<string | null>(null);
+  const [cleanupBusy, setCleanupBusy] = useState(false);
+  const [cleanupError, setCleanupError] = useState<string | null>(null);
+  const [cleanupResult, setCleanupResult] = useState<CleanupSubsessionsResult | null>(null);
 
   const paseoNative = LOCALE_BY_CODE[i18n.paseoLocale].nativeName;
   const activeUiNative = LOCALE_BY_CODE[i18n.locale].nativeName;
@@ -19,6 +27,36 @@ export function TeamForgeSettingsScreen({ theme }: PluginSurfaceProps) {
     if (minutes <= 0) return i18n.t("settings.subsessionTtlNever");
     if (minutes === 60) return i18n.t("settings.subsessionTtlHour");
     return i18n.t("settings.subsessionTtlMinutes", { minutes });
+  };
+  const formatAgeHoursLabel = (hours: number): string => {
+    if (hours >= 24 && hours % 24 === 0) {
+      return i18n.t("settings.autoCleanupDays", { days: hours / 24 });
+    }
+    return i18n.t("settings.autoCleanupHours", { hours });
+  };
+  const formatIntervalLabel = (minutes: number): string => {
+    if (minutes >= 1440) return i18n.t("settings.autoCleanupEveryDay");
+    if (minutes >= 60 && minutes % 60 === 0) {
+      return i18n.t("settings.autoCleanupEveryHours", { hours: minutes / 60 });
+    }
+    return i18n.t("settings.autoCleanupEveryMinutes", { minutes });
+  };
+  const formatKeepCountLabel = (count: number): string => {
+    if (count <= 0) return i18n.t("settings.autoCleanupKeepNone");
+    return i18n.t("settings.autoCleanupKeepCount", { count });
+  };
+
+  const executeManualCleanup = async (dryRun: boolean) => {
+    setCleanupBusy(true);
+    setCleanupError(null);
+    try {
+      const result = await runCleanupRpc({ dryRun });
+      setCleanupResult(result);
+    } catch (error) {
+      setCleanupError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setCleanupBusy(false);
+    }
   };
 
   return (
@@ -174,6 +212,197 @@ export function TeamForgeSettingsScreen({ theme }: PluginSurfaceProps) {
             />
           ))}
         </View>
+      </SectionCard>
+
+      <SectionCard
+        title={i18n.t("settings.autoCleanupTitle")}
+        subtitle={i18n.t("settings.autoCleanupSubtitle")}
+        trailing={
+          <SourceBadge
+            label={
+              i18n.autoCleanup.enabled
+                ? i18n.t("settings.autoCleanupOn")
+                : i18n.t("settings.autoCleanupOff")
+            }
+            variant={i18n.autoCleanup.enabled ? "accent" : "neutral"}
+            theme={theme}
+          />
+        }
+        theme={theme}
+      >
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+          <ActionButton
+            label={i18n.t("settings.autoCleanupEnable")}
+            variant={i18n.autoCleanup.enabled ? "primary" : "secondary"}
+            compact
+            disabled={i18n.saving || i18n.settingsStatus !== "ready"}
+            theme={theme}
+            onPress={async () => {
+              const ok = await i18n.setAutoCleanupEnabled(true);
+              if (ok) setNotice(i18n.t("settings.savedBanner"));
+            }}
+          />
+          <ActionButton
+            label={i18n.t("settings.autoCleanupDisable")}
+            variant={!i18n.autoCleanup.enabled ? "primary" : "secondary"}
+            compact
+            disabled={i18n.saving || i18n.settingsStatus !== "ready"}
+            theme={theme}
+            onPress={async () => {
+              const ok = await i18n.setAutoCleanupEnabled(false);
+              if (ok) setNotice(i18n.t("settings.savedBanner"));
+            }}
+          />
+        </View>
+
+        <View style={{ gap: 6, opacity: i18n.autoCleanup.enabled ? 1 : 0.72 }}>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>
+            {i18n.t("settings.autoCleanupAgeLabel")}
+          </Text>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+            {AUTO_CLEANUP_AGE_HOURS_PRESETS.map((hours) => (
+              <ActionButton
+                key={hours}
+                label={formatAgeHoursLabel(hours)}
+                variant={i18n.autoCleanup.maxAgeHours === hours ? "primary" : "secondary"}
+                compact
+                disabled={i18n.saving || i18n.settingsStatus !== "ready"}
+                theme={theme}
+                onPress={async () => {
+                  const ok = await i18n.setAutoCleanupAgeHours(hours);
+                  if (ok) setNotice(i18n.t("settings.savedBanner"));
+                }}
+              />
+            ))}
+          </View>
+        </View>
+
+        <View style={{ gap: 6, opacity: i18n.autoCleanup.enabled ? 1 : 0.72 }}>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>
+            {i18n.t("settings.autoCleanupIntervalLabel")}
+          </Text>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+            {AUTO_CLEANUP_INTERVAL_MINUTES_PRESETS.map((minutes) => (
+              <ActionButton
+                key={minutes}
+                label={formatIntervalLabel(minutes)}
+                variant={i18n.autoCleanup.intervalMinutes === minutes ? "primary" : "secondary"}
+                compact
+                disabled={i18n.saving || i18n.settingsStatus !== "ready"}
+                theme={theme}
+                onPress={async () => {
+                  const ok = await i18n.setAutoCleanupIntervalMinutes(minutes);
+                  if (ok) setNotice(i18n.t("settings.savedBanner"));
+                }}
+              />
+            ))}
+          </View>
+        </View>
+
+        <View style={{ gap: 6, opacity: i18n.autoCleanup.enabled ? 1 : 0.72 }}>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>
+            {i18n.t("settings.autoCleanupKeepLabel")}
+          </Text>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+            {AUTO_CLEANUP_KEEP_RECENT_PRESETS.map((count) => (
+              <ActionButton
+                key={count}
+                label={formatKeepCountLabel(count)}
+                variant={
+                  i18n.autoCleanup.keepRecentPerWorkspace === count ? "primary" : "secondary"
+                }
+                compact
+                disabled={i18n.saving || i18n.settingsStatus !== "ready"}
+                theme={theme}
+                onPress={async () => {
+                  const ok = await i18n.setAutoCleanupKeepRecentPerWorkspace(count);
+                  if (ok) setNotice(i18n.t("settings.savedBanner"));
+                }}
+              />
+            ))}
+          </View>
+        </View>
+
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11.5, lineHeight: 16 }}>
+          {i18n.t("settings.autoCleanupSafetyNote")}
+        </Text>
+
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, paddingTop: 2 }}>
+          <ActionButton
+            label={
+              cleanupBusy
+                ? i18n.t("settings.autoCleanupRunning")
+                : i18n.t("settings.autoCleanupPreview")
+            }
+            variant="secondary"
+            compact
+            disabled={cleanupBusy}
+            theme={theme}
+            onPress={() => void executeManualCleanup(true)}
+          />
+          <ActionButton
+            label={
+              cleanupBusy
+                ? i18n.t("settings.autoCleanupRunning")
+                : i18n.t("settings.autoCleanupRunNow")
+            }
+            variant="primary"
+            compact
+            disabled={cleanupBusy}
+            theme={theme}
+            onPress={() => void executeManualCleanup(false)}
+          />
+        </View>
+
+        {cleanupError ? <ErrorBanner message={cleanupError} theme={theme} /> : null}
+
+        {cleanupResult ? (
+          <View
+            style={{
+              backgroundColor: theme.colors.surface2,
+              borderColor: theme.colors.border,
+              borderWidth: 1,
+              borderRadius: 8,
+              padding: 10,
+              gap: 4,
+            }}
+          >
+            <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "600" }}>
+              {cleanupResult.dryRun
+                ? cleanupResult.candidateCount > 0
+                  ? i18n.t("settings.autoCleanupPreviewFound", {
+                      count: cleanupResult.candidateCount,
+                      scanned: cleanupResult.scannedCount,
+                    })
+                  : i18n.t("settings.autoCleanupPreviewNone", {
+                      scanned: cleanupResult.scannedCount,
+                    })
+                : cleanupResult.archivedCount > 0
+                  ? i18n.t("settings.autoCleanupDone", {
+                      archived: cleanupResult.archivedCount,
+                      candidates: cleanupResult.candidateCount,
+                    })
+                  : i18n.t("settings.autoCleanupDoneNone")}
+            </Text>
+            {cleanupResult.candidates.slice(0, 5).map((item) => (
+              <Text
+                key={item.id}
+                numberOfLines={1}
+                style={{ color: theme.colors.foregroundMuted, fontSize: 11.5 }}
+              >
+                • {item.title} ({item.status})
+              </Text>
+            ))}
+            {cleanupResult.lastAutoRunAt ? (
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+                {i18n.t("settings.autoCleanupLastAuto", {
+                  time: new Date(cleanupResult.lastAutoRunAt).toLocaleString(),
+                  count: cleanupResult.lastAutoArchivedCount,
+                })}
+              </Text>
+            ) : null}
+          </View>
+        ) : null}
       </SectionCard>
 
       <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>

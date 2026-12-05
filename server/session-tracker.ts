@@ -180,6 +180,10 @@ export class TeamForgeSessionTracker {
   private readonly subscribers = new Set<DashboardSubscriber>();
   private eventSeq = 0;
 
+  getKnownParentAgentId(agentId: string): string | null {
+    return this.telemetry.get(agentId)?.lastKnownParentAgentId ?? null;
+  }
+
   subscribe(
     workspaceId: string | undefined,
     send: (message: DashboardStreamMessage) => void,

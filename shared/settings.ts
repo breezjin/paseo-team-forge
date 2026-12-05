@@ -73,6 +73,14 @@ export function normalizeLocale(raw?: string | null): SupportedLocale {
 export const DEFAULT_SUBSESSION_FINISHED_TTL_MINUTES = 5;
 export const SUBSESSION_FINISHED_TTL_PRESETS = [1, 3, 5, 15, 30, 60, 0] as const;
 
+export const DEFAULT_AUTO_CLEANUP_ENABLED = false;
+export const DEFAULT_AUTO_CLEANUP_AGE_HOURS = 24;
+export const AUTO_CLEANUP_AGE_HOURS_PRESETS = [1, 6, 12, 24, 72, 168] as const;
+export const DEFAULT_AUTO_CLEANUP_INTERVAL_MINUTES = 60;
+export const AUTO_CLEANUP_INTERVAL_MINUTES_PRESETS = [15, 30, 60, 360, 1440] as const;
+export const DEFAULT_AUTO_CLEANUP_KEEP_RECENT = 3;
+export const AUTO_CLEANUP_KEEP_RECENT_PRESETS = [0, 3, 5, 10] as const;
+
 export const TeamForgeSettingsSchema = z.object({
   uiLanguage: z.enum(["auto", ...SUPPORTED_LOCALES]).default("auto"),
   promptLanguage: z.enum(["match-ui", ...SUPPORTED_LOCALES]).default("match-ui"),
@@ -87,6 +95,33 @@ export const TeamForgeSettingsSchema = z.object({
     .min(0)
     .max(1440)
     .default(DEFAULT_SUBSESSION_FINISHED_TTL_MINUTES),
+  /**
+   * Opt-in periodic archiving of old, inactive specialist subsessions.
+   * Off by default. Never archives orchestrators, handoffs, running tasks,
+   * permission prompts, or error sessions.
+   */
+  autoCleanupSubsessions: z.boolean().default(DEFAULT_AUTO_CLEANUP_ENABLED),
+  /** Archive inactive subsessions older than this many hours. */
+  autoCleanupAgeHours: z
+    .number()
+    .int()
+    .min(1)
+    .max(720)
+    .default(DEFAULT_AUTO_CLEANUP_AGE_HOURS),
+  /** How often (in minutes) the periodic background cleanup sweep runs when enabled. */
+  autoCleanupIntervalMinutes: z
+    .number()
+    .int()
+    .min(5)
+    .max(1440)
+    .default(DEFAULT_AUTO_CLEANUP_INTERVAL_MINUTES),
+  /** Always keep the newest N subsessions per workspace unarchived even if older than max age. */
+  autoCleanupKeepRecentPerWorkspace: z
+    .number()
+    .int()
+    .min(0)
+    .max(50)
+    .default(DEFAULT_AUTO_CLEANUP_KEEP_RECENT),
 });
 
 export type TeamForgeSettings = z.infer<typeof TeamForgeSettingsSchema>;
@@ -95,6 +130,10 @@ export const DEFAULT_TEAM_FORGE_SETTINGS: TeamForgeSettings = {
   uiLanguage: "auto",
   promptLanguage: "match-ui",
   subsessionFinishedTtlMinutes: DEFAULT_SUBSESSION_FINISHED_TTL_MINUTES,
+  autoCleanupSubsessions: DEFAULT_AUTO_CLEANUP_ENABLED,
+  autoCleanupAgeHours: DEFAULT_AUTO_CLEANUP_AGE_HOURS,
+  autoCleanupIntervalMinutes: DEFAULT_AUTO_CLEANUP_INTERVAL_MINUTES,
+  autoCleanupKeepRecentPerWorkspace: DEFAULT_AUTO_CLEANUP_KEEP_RECENT,
 };
 
 export function resolveSubsessionFinishedTtlMs(
@@ -106,6 +145,45 @@ export function resolveSubsessionFinishedTtlMs(
       ? Math.max(0, Math.floor(settings.subsessionFinishedTtlMinutes))
       : DEFAULT_SUBSESSION_FINISHED_TTL_MINUTES;
   return minutes <= 0 ? 0 : minutes * 60_000;
+}
+
+export interface ResolvedAutoCleanupSettings {
+  enabled: boolean;
+  maxAgeHours: number;
+  maxAgeMs: number;
+  intervalMinutes: number;
+  intervalMs: number;
+  keepRecentPerWorkspace: number;
+}
+
+export function resolveAutoCleanupSettings(
+  settings: Partial<TeamForgeSettings> | null | undefined,
+): ResolvedAutoCleanupSettings {
+  const enabled = settings?.autoCleanupSubsessions === true;
+  const maxAgeHours =
+    typeof settings?.autoCleanupAgeHours === "number" &&
+    Number.isFinite(settings.autoCleanupAgeHours)
+      ? Math.max(1, Math.min(720, Math.floor(settings.autoCleanupAgeHours)))
+      : DEFAULT_AUTO_CLEANUP_AGE_HOURS;
+  const intervalMinutes =
+    typeof settings?.autoCleanupIntervalMinutes === "number" &&
+    Number.isFinite(settings.autoCleanupIntervalMinutes)
+      ? Math.max(5, Math.min(1440, Math.floor(settings.autoCleanupIntervalMinutes)))
+      : DEFAULT_AUTO_CLEANUP_INTERVAL_MINUTES;
+  const keepRecentPerWorkspace =
+    typeof settings?.autoCleanupKeepRecentPerWorkspace === "number" &&
+    Number.isFinite(settings.autoCleanupKeepRecentPerWorkspace)
+      ? Math.max(0, Math.min(50, Math.floor(settings.autoCleanupKeepRecentPerWorkspace)))
+      : DEFAULT_AUTO_CLEANUP_KEEP_RECENT;
+
+  return {
+    enabled,
+    maxAgeHours,
+    maxAgeMs: maxAgeHours * 3_600_000,
+    intervalMinutes,
+    intervalMs: intervalMinutes * 60_000,
+    keepRecentPerWorkspace,
+  };
 }
 
 export const teamForgeSettings = defineSettings({

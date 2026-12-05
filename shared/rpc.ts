@@ -221,3 +221,39 @@ export const dashboardEventsSubscription = defineSubscription({
   }),
   event: DashboardStreamMessageSchema,
 });
+
+export const CleanupSubsessionCandidateSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  workspaceId: z.string().nullable(),
+  parentAgentId: z.string(),
+  status: z.enum(["idle", "closed"]),
+  lastActivityAt: z.string(),
+  ageMs: z.number().nonnegative(),
+});
+export type CleanupSubsessionCandidate = z.infer<typeof CleanupSubsessionCandidateSchema>;
+
+export const CleanupSubsessionsResultSchema = z.object({
+  dryRun: z.boolean(),
+  scannedCount: z.number().int().nonnegative(),
+  candidateCount: z.number().int().nonnegative(),
+  archivedCount: z.number().int().nonnegative(),
+  archivedIds: z.array(z.string()),
+  failedIds: z.array(z.string()),
+  candidates: z.array(CleanupSubsessionCandidateSchema),
+  ranAt: z.string(),
+  autoEnabled: z.boolean(),
+  lastAutoRunAt: z.string().nullable(),
+  lastAutoArchivedCount: z.number().int().nonnegative(),
+  nextAutoRunAt: z.string().nullable(),
+});
+export type CleanupSubsessionsResult = z.infer<typeof CleanupSubsessionsResultSchema>;
+
+export const cleanupSubsessionsRpc = defineRpc({
+  name: "team-forge.subsessions.cleanup",
+  input: z.object({
+    dryRun: z.boolean().optional(),
+    workspaceId: z.string().min(1).optional(),
+  }),
+  output: CleanupSubsessionsResultSchema,
+});

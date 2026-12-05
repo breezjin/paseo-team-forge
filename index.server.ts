@@ -2,6 +2,7 @@ import path from "node:path";
 import type { PaseoApi } from "./server/paseo-types";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import {
+  cleanupSubsessionsRpc,
   dashboardEventsSubscription,
   deleteGlobalTeamRpc,
   deleteWorkspaceOverlayRpc,
@@ -30,6 +31,7 @@ import {
   fetchProviderCatalog,
 } from "./server/providers";
 import { TeamForgeSessionTracker } from "./server/session-tracker";
+import { SubsessionAutoCleaner } from "./server/subsession-cleanup";
 import {
   applySelectedTeamOverlay,
   deleteGlobalTeam,
@@ -48,9 +50,11 @@ import {
   generateWorkspaceOverlayFromPrompt,
 } from "./server/team-generator";
 import {
+  resolveAutoCleanupSettings,
   resolvePromptLocale,
   resolveSubsessionFinishedTtlMs,
   teamForgeSettings,
+  type ResolvedAutoCleanupSettings,
   type SupportedLocale,
 } from "./shared/settings";
 
@@ -124,6 +128,43 @@ export default function contribute(server: PluginServerContext) {
     }
     return resolveSubsessionFinishedTtlMs(null);
   };
+
+  const readAutoCleanupSettings = async (): Promise<ResolvedAutoCleanupSettings> => {
+    try {
+      const state = await preferences.read();
+      if (state.status === "ready") {
+        return resolveAutoCleanupSettings(state.values);
+      }
+    } catch {
+      // Fallback to safe disabled defaults if settings are unreadable
+    }
+    return resolveAutoCleanupSettings(null);
+  };
+
+  const subsessionCleaner = new SubsessionAutoCleaner({
+    readConfig: readAutoCleanupSettings,
+    getKnownParentId: (agentId) => sessionTracker.getKnownParentAgentId(agentId),
+    onArchived: () => {
+      sessionTracker.notifyRefresh(null);
+    },
+  });
+
+  const reportAutoCleanupError = (error: unknown) => {
+    console.warn(
+      "[team-forge] Periodic subsession auto-cleanup tick failed:",
+      error instanceof Error ? error.message : String(error),
+    );
+  };
+
+  let lastKnownAutoCleanupEnabled = false;
+  const stopPreferencesSubscription = preferences.subscribe((state) => {
+    const enabled = state.status === "ready" && state.values.autoCleanupSubsessions === true;
+    const turnedOn = enabled && !lastKnownAutoCleanupEnabled;
+    lastKnownAutoCleanupEnabled = enabled;
+    if (turnedOn) {
+      void subsessionCleaner.tick().catch(reportAutoCleanupError);
+    }
+  });
 
   // Ensure storage dir exists immediately on startup (fallback seed if empty).
   const initialSeedReady = ensureSeededGlobalTeams().catch((error) => {
@@ -425,6 +466,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(
     getSessionDashboardRpc,
     async ({ workspaceId, includeClosed, includeBackground }, context) => {
+      subsessionCleaner.attach(context.paseo);
       await ensureCatalogSeeded(context.paseo);
       const subsessionFinishedTtlMs = await readSubsessionFinishedTtlMs();
       return sessionTracker.buildSnapshot({
@@ -437,9 +479,22 @@ export default function contribute(server: PluginServerContext) {
     },
   );
 
+  server.handle(
+    cleanupSubsessionsRpc,
+    async ({ dryRun, workspaceId }, context) => {
+      return subsessionCleaner.run({
+        paseo: context.paseo,
+        dryRun: dryRun === true,
+        workspaceId,
+        trigger: "manual",
+      });
+    },
+  );
+
   // Live event stream for the visual Team Forge Session Dashboard.
   // Must stay synchronous (returning void) so Paseo keeps the subscription open until signal aborts.
-  server.handle(dashboardEventsSubscription, ({ workspaceId }, { push, signal }) => {
+  server.handle(dashboardEventsSubscription, ({ workspaceId }, { paseo, push, signal }) => {
+    subsessionCleaner.attach(paseo);
     if (signal.aborted) return;
     const unsubscribe = sessionTracker.subscribe(workspaceId, (message) => {
       if (signal.aborted) return;
@@ -578,33 +633,49 @@ export default function contribute(server: PluginServerContext) {
   });
 
   // Live session telemetry hooks for the Team Forge Session Dashboard
-  server.addHook("agent.create.after", async ({ agent }) => {
+  server.addHook("agent.create.after", async ({ agent }, { paseo }) => {
+    subsessionCleaner.attach(paseo);
     sessionTracker.onAgentCreated(agent);
   });
 
-  server.addHook("agent.turn.before", async ({ agent }) => {
+  server.addHook("agent.turn.before", async ({ agent }, { paseo }) => {
+    subsessionCleaner.attach(paseo);
     sessionTracker.onTurnBefore(agent);
   });
 
-  server.addHook("agent.turn.after", async ({ agent, outcome }) => {
+  server.addHook("agent.turn.after", async ({ agent, outcome }, { paseo }) => {
+    subsessionCleaner.attach(paseo);
     sessionTracker.onTurnAfter(agent, outcome);
   });
 
-  server.addHook("agent.permission.before", async ({ agent, request }) => {
+  server.addHook("agent.permission.before", async ({ agent, request }, { paseo }) => {
+    subsessionCleaner.attach(paseo);
     sessionTracker.onPermissionBefore(agent, request);
   });
 
-  server.addHook("agent.permission.after", async ({ agent, requestId, resolution }) => {
+  server.addHook("agent.permission.after", async ({ agent, requestId, resolution }, { paseo }) => {
+    subsessionCleaner.attach(paseo);
     sessionTracker.onPermissionAfter(agent, requestId, resolution);
   });
 
-  server.addHook("agent.close.after", async ({ agent }) => {
+  server.addHook("agent.close.after", async ({ agent }, { paseo }) => {
+    subsessionCleaner.attach(paseo);
     sessionTracker.onAgentClosed(agent);
   });
 
-  server.addHook("agent.archive.after", async ({ agent }) => {
+  server.addHook("agent.archive.after", async ({ agent }, { paseo }) => {
+    subsessionCleaner.attach(paseo);
     sessionTracker.onAgentArchived(agent);
   });
 
-  return () => {};
+  // Lightweight 60s check for opt-in periodic archiving of stale inactive subsessions.
+  // Performs zero daemon calls when disabled or before the configured interval has elapsed.
+  const autoCleanupTimer = setInterval(() => {
+    void subsessionCleaner.tick().catch(reportAutoCleanupError);
+  }, 60_000);
+
+  return () => {
+    clearInterval(autoCleanupTimer);
+    stopPreferencesSubscription();
+  };
 }

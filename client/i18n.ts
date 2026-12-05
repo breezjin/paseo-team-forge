@@ -9,11 +9,13 @@ import {
   DEFAULT_TEAM_FORGE_SETTINGS,
   LOCALE_BY_CODE,
   normalizeLocale,
+  resolveAutoCleanupSettings,
   resolvePromptLocale,
   resolveSubsessionFinishedTtlMs,
   resolveUiLocale,
   teamForgeSettings,
   type PromptLanguagePreference,
+  type ResolvedAutoCleanupSettings,
   type SupportedLocale,
   type UiLanguagePreference,
 } from "../shared/settings";
@@ -30,6 +32,7 @@ export interface TeamForgeI18nState {
   effectivePromptLocale: SupportedLocale;
   subsessionFinishedTtlMinutes: number;
   subsessionFinishedTtlMs: number;
+  autoCleanup: ResolvedAutoCleanupSettings;
   saving: boolean;
   saveError: string | null;
   settingsStatus: "loading" | "ready" | "error" | "invalid";
@@ -38,6 +41,10 @@ export interface TeamForgeI18nState {
   setUiLanguage: (next: UiLanguagePreference) => Promise<boolean>;
   setPromptLanguage: (next: PromptLanguagePreference) => Promise<boolean>;
   setSubsessionFinishedTtlMinutes: (minutes: number) => Promise<boolean>;
+  setAutoCleanupEnabled: (enabled: boolean) => Promise<boolean>;
+  setAutoCleanupAgeHours: (hours: number) => Promise<boolean>;
+  setAutoCleanupIntervalMinutes: (minutes: number) => Promise<boolean>;
+  setAutoCleanupKeepRecentPerWorkspace: (count: number) => Promise<boolean>;
   resetPreferences: () => Promise<boolean>;
   localeDisplayName: (code: SupportedLocale) => string;
 }
@@ -57,6 +64,10 @@ export function useTeamForgeI18n(): TeamForgeI18nState {
     currentValues.subsessionFinishedTtlMinutes ??
     DEFAULT_TEAM_FORGE_SETTINGS.subsessionFinishedTtlMinutes;
   const subsessionFinishedTtlMs = resolveSubsessionFinishedTtlMs(currentValues);
+  const autoCleanup = useMemo(
+    () => resolveAutoCleanupSettings(currentValues),
+    [currentValues],
+  );
 
   const locale = useMemo(
     () => resolveUiLocale(uiLanguage, paseoLocale),
@@ -117,6 +128,65 @@ export function useTeamForgeI18n(): TeamForgeI18nState {
     [settings],
   );
 
+  const setAutoCleanupEnabled = useCallback(
+    async (enabled: boolean): Promise<boolean> => {
+      if (settings.status !== "ready") return false;
+      return settings.save(
+        {
+          ...settings.values,
+          autoCleanupSubsessions: enabled,
+        },
+        settings.revision,
+      );
+    },
+    [settings],
+  );
+
+  const setAutoCleanupAgeHours = useCallback(
+    async (hours: number): Promise<boolean> => {
+      if (settings.status !== "ready") return false;
+      const clamped = Math.max(1, Math.min(720, Math.floor(hours)));
+      return settings.save(
+        {
+          ...settings.values,
+          autoCleanupAgeHours: clamped,
+        },
+        settings.revision,
+      );
+    },
+    [settings],
+  );
+
+  const setAutoCleanupIntervalMinutes = useCallback(
+    async (minutes: number): Promise<boolean> => {
+      if (settings.status !== "ready") return false;
+      const clamped = Math.max(5, Math.min(1440, Math.floor(minutes)));
+      return settings.save(
+        {
+          ...settings.values,
+          autoCleanupIntervalMinutes: clamped,
+        },
+        settings.revision,
+      );
+    },
+    [settings],
+  );
+
+  const setAutoCleanupKeepRecentPerWorkspace = useCallback(
+    async (count: number): Promise<boolean> => {
+      if (settings.status !== "ready") return false;
+      const clamped = Math.max(0, Math.min(50, Math.floor(count)));
+      return settings.save(
+        {
+          ...settings.values,
+          autoCleanupKeepRecentPerWorkspace: clamped,
+        },
+        settings.revision,
+      );
+    },
+    [settings],
+  );
+
   const resetPreferences = useCallback(async (): Promise<boolean> => {
     return settings.reset();
   }, [settings]);
@@ -133,6 +203,7 @@ export function useTeamForgeI18n(): TeamForgeI18nState {
     effectivePromptLocale,
     subsessionFinishedTtlMinutes,
     subsessionFinishedTtlMs,
+    autoCleanup,
     saving: settings.saving,
     saveError: settings.saveError,
     settingsStatus: settings.status,
@@ -142,6 +213,10 @@ export function useTeamForgeI18n(): TeamForgeI18nState {
     setUiLanguage,
     setPromptLanguage,
     setSubsessionFinishedTtlMinutes,
+    setAutoCleanupEnabled,
+    setAutoCleanupAgeHours,
+    setAutoCleanupIntervalMinutes,
+    setAutoCleanupKeepRecentPerWorkspace,
     resetPreferences,
     localeDisplayName,
   };
