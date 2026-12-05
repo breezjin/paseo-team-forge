@@ -11,7 +11,7 @@ import {
   SUBSESSION_FINISHED_TTL_PRESETS,
 } from "../shared/settings";
 import { useTeamForgeI18n } from "./i18n";
-import { ActionButton, ErrorBanner, SectionCard, SourceBadge } from "./ui-parts";
+import { ActionButton, ErrorBanner, SectionCard, SourceBadge, ToggleSwitch } from "./ui-parts";
 
 export function TeamForgeSettingsScreen({ theme }: PluginSurfaceProps) {
   const i18n = useTeamForgeI18n();
@@ -218,44 +218,22 @@ export function TeamForgeSettingsScreen({ theme }: PluginSurfaceProps) {
         title={i18n.t("settings.autoCleanupTitle")}
         subtitle={i18n.t("settings.autoCleanupSubtitle")}
         trailing={
-          <SourceBadge
-            label={
-              i18n.autoCleanup.enabled
-                ? i18n.t("settings.autoCleanupOn")
-                : i18n.t("settings.autoCleanupOff")
-            }
-            variant={i18n.autoCleanup.enabled ? "accent" : "neutral"}
+          <ToggleSwitch
+            value={i18n.autoCleanup.enabled}
+            onLabel={i18n.t("settings.autoCleanupOn")}
+            offLabel={i18n.t("settings.autoCleanupOff")}
+            accessibilityLabel={i18n.t("settings.autoCleanupTitle")}
+            disabled={i18n.saving || i18n.settingsStatus !== "ready"}
             theme={theme}
+            onValueChange={async (nextEnabled) => {
+              const ok = await i18n.setAutoCleanupEnabled(nextEnabled);
+              if (ok) setNotice(i18n.t("settings.savedBanner"));
+            }}
           />
         }
         theme={theme}
       >
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-          <ActionButton
-            label={i18n.t("settings.autoCleanupEnable")}
-            variant={i18n.autoCleanup.enabled ? "primary" : "secondary"}
-            compact
-            disabled={i18n.saving || i18n.settingsStatus !== "ready"}
-            theme={theme}
-            onPress={async () => {
-              const ok = await i18n.setAutoCleanupEnabled(true);
-              if (ok) setNotice(i18n.t("settings.savedBanner"));
-            }}
-          />
-          <ActionButton
-            label={i18n.t("settings.autoCleanupDisable")}
-            variant={!i18n.autoCleanup.enabled ? "primary" : "secondary"}
-            compact
-            disabled={i18n.saving || i18n.settingsStatus !== "ready"}
-            theme={theme}
-            onPress={async () => {
-              const ok = await i18n.setAutoCleanupEnabled(false);
-              if (ok) setNotice(i18n.t("settings.savedBanner"));
-            }}
-          />
-        </View>
-
-        <View style={{ gap: 6, opacity: i18n.autoCleanup.enabled ? 1 : 0.72 }}>
+        <View style={{ gap: 6, opacity: i18n.autoCleanup.enabled ? 1 : 0.55 }}>
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>
             {i18n.t("settings.autoCleanupAgeLabel")}
           </Text>
@@ -277,7 +255,7 @@ export function TeamForgeSettingsScreen({ theme }: PluginSurfaceProps) {
           </View>
         </View>
 
-        <View style={{ gap: 6, opacity: i18n.autoCleanup.enabled ? 1 : 0.72 }}>
+        <View style={{ gap: 6, opacity: i18n.autoCleanup.enabled ? 1 : 0.55 }}>
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>
             {i18n.t("settings.autoCleanupIntervalLabel")}
           </Text>
@@ -299,7 +277,7 @@ export function TeamForgeSettingsScreen({ theme }: PluginSurfaceProps) {
           </View>
         </View>
 
-        <View style={{ gap: 6, opacity: i18n.autoCleanup.enabled ? 1 : 0.72 }}>
+        <View style={{ gap: 6, opacity: i18n.autoCleanup.enabled ? 1 : 0.55 }}>
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>
             {i18n.t("settings.autoCleanupKeepLabel")}
           </Text>

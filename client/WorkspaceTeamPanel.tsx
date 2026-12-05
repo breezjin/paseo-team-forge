@@ -36,6 +36,8 @@ import {
   SectionCard,
   SourceBadge,
   TextField,
+  ToggleRow,
+  ToggleSwitch,
   WarningBanner,
 } from "./ui-parts";
 
@@ -214,6 +216,35 @@ export function WorkspaceTeamPanel({
       if (res.newAgentId && navigation?.openAgent) {
         navigation.openAgent({ agentId: res.newAgentId });
       }
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : String(err));
+    },
+  });
+
+  const quickToggleHandoffMutation = useMutation({
+    mutationFn: async (nextEnabled: boolean) => {
+      const currentOverlay = workspaceTeamQuery.data?.overlay;
+      if (!currentOverlay) {
+        throw new Error(t("handoff.disabledSummary"));
+      }
+      const nextOverlay: ProjectOverlay = {
+        ...currentOverlay,
+        handoff: {
+          ...(currentOverlay.handoff ?? {}),
+          enabled: nextEnabled,
+        },
+      };
+      await saveWorkspaceOverlay({ workspaceId, overlay: nextOverlay });
+      return nextEnabled;
+    },
+    onSuccess: (nextEnabled) => {
+      void queryClient.invalidateQueries({ queryKey: workspaceQueryKey });
+      void queryClient.invalidateQueries({ queryKey: ["teamForge", "sessionDashboard"] });
+      toast.show(
+        nextEnabled ? t("handoff.toggleSavedOn") : t("handoff.toggleSavedOff"),
+        { variant: "success" },
+      );
     },
     onError: (err) => {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -833,6 +864,8 @@ export function WorkspaceTeamPanel({
                     : undefined
                 }
                 onEditHandoffConfig={() => openEditor()}
+                onToggleHandoff={(nextEnabled) => quickToggleHandoffMutation.mutate(nextEnabled)}
+                togglingHandoff={quickToggleHandoffMutation.isPending}
               />
 
               <SectionCard
@@ -1298,97 +1331,176 @@ export function WorkspaceTeamPanel({
               </View>
             </SectionCard>
 
-            <SectionCard
-              title={t("workspace.handoffOverrideSection")}
-              subtitle={t("workspace.handoffOverrideSubtitle")}
-              theme={theme}
-            >
-              <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
-                {(["inherit", "enabled", "disabled"] as const).map((mode) => (
-                  <ActionButton
-                    key={mode}
-                    label={
-                      mode === "inherit"
-                        ? t("workspace.handoffInherit", {
-                            state: selectedBaseTeam?.orchestrator.handoff?.enabled
+            {(() => {
+              const baseHandoffEnabled = selectedBaseTeam?.orchestrator.handoff?.enabled ?? false;
+              const effectiveHandoffEnabled =
+                form.handoffMode === "enabled"
+                  ? true
+                  : form.handoffMode === "disabled"
+                    ? false
+                    : baseHandoffEnabled;
+              const basePreserveRoster =
+                selectedBaseTeam?.orchestrator.handoff?.preserveTeamRoster ?? true;
+              const effectivePreserveRoster =
+                form.handoffPreserveRoster === "yes"
+                  ? true
+                  : form.handoffPreserveRoster === "no"
+                    ? false
+                    : basePreserveRoster;
+
+              return (
+                <SectionCard
+                  title={t("workspace.handoffOverrideSection")}
+                  subtitle={t("workspace.handoffOverrideSubtitle")}
+                  trailing={
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 8,
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <SourceBadge
+                        label={
+                          form.handoffMode === "inherit"
+                            ? t("handoff.sourceInherited")
+                            : t("handoff.sourceOverridden")
+                        }
+                        variant={form.handoffMode === "inherit" ? "global" : "override"}
+                        theme={theme}
+                      />
+                      {form.handoffMode !== "inherit" ? (
+                        <ActionButton
+                          label={t("handoff.resetToInherit", {
+                            state: baseHandoffEnabled
                               ? t("handoff.stateOn")
                               : t("handoff.stateOff"),
-                          })
-                        : mode === "enabled"
-                          ? t("workspace.handoffEnable")
-                          : t("workspace.handoffDisable")
-                    }
-                    variant={form.handoffMode === mode ? "primary" : "secondary"}
-                    compact
-                    theme={theme}
-                    onPress={() =>
-                      setForm((prev) => (prev ? { ...prev, handoffMode: mode } : prev))
-                    }
-                  />
-                ))}
-              </View>
-
-              {form.handoffMode !== "disabled" ? (
-                <View style={{ gap: 10 }}>
-                  <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
-                    {(["inherit", "yes", "no"] as const).map((choice) => (
-                      <ActionButton
-                        key={choice}
-                        label={
-                          choice === "inherit"
-                            ? t("workspace.preserveInherit")
-                            : choice === "yes"
-                              ? t("workspace.preserveOn")
-                              : t("workspace.preserveOff")
-                        }
-                        variant={form.handoffPreserveRoster === choice ? "primary" : "secondary"}
-                        compact
+                          })}
+                          compact
+                          theme={theme}
+                          onPress={() =>
+                            setForm((prev) =>
+                              prev ? { ...prev, handoffMode: "inherit" } : prev,
+                            )
+                          }
+                        />
+                      ) : null}
+                      <ToggleSwitch
+                        value={effectiveHandoffEnabled}
+                        onLabel={t("handoff.stateOn")}
+                        offLabel={t("handoff.stateOff")}
+                        accessibilityLabel={t("workspace.handoffOverrideSection")}
                         theme={theme}
-                        onPress={() =>
+                        onValueChange={(nextEnabled) =>
                           setForm((prev) =>
-                            prev ? { ...prev, handoffPreserveRoster: choice } : prev,
+                            prev
+                              ? {
+                                  ...prev,
+                                  handoffMode: nextEnabled ? "enabled" : "disabled",
+                                }
+                              : prev,
                           )
                         }
                       />
-                    ))}
-                  </View>
-
-                  <ProviderModelPicker
-                    label={t("workspace.receivingModelOverride")}
-                    providers={providers}
-                    provider={form.handoffTargetProvider}
-                    model={form.handoffTargetModel}
-                    allowInherit
-                    inheritLabel={t("workspace.inheritFromGlobal")}
-                    onChange={({ provider, model }) =>
-                      setForm((prev) =>
-                        prev
-                          ? {
-                              ...prev,
-                              handoffTargetProvider: provider,
-                              handoffTargetModel: model,
+                    </View>
+                  }
+                  theme={theme}
+                >
+                  {effectiveHandoffEnabled ? (
+                    <View style={{ gap: 10 }}>
+                      <ToggleRow
+                        title={t("handoff.preserveRosterTitle")}
+                        description={t("handoff.preserveRosterHint")}
+                        value={effectivePreserveRoster}
+                        onLabel={t("handoff.stateOn")}
+                        offLabel={t("handoff.stateOff")}
+                        badge={
+                          <SourceBadge
+                            label={
+                              form.handoffPreserveRoster === "inherit"
+                                ? t("handoff.sourceInherited")
+                                : t("handoff.sourceOverridden")
                             }
-                          : prev,
-                      )
-                    }
-                    theme={theme}
-                    compact={layout.compact}
-                  />
+                            variant={
+                              form.handoffPreserveRoster === "inherit" ? "global" : "override"
+                            }
+                            theme={theme}
+                          />
+                        }
+                        action={
+                          form.handoffPreserveRoster !== "inherit" ? (
+                            <ActionButton
+                              label={t("handoff.resetToInherit", {
+                                state: basePreserveRoster
+                                  ? t("handoff.stateOn")
+                                  : t("handoff.stateOff"),
+                              })}
+                              compact
+                              theme={theme}
+                              onPress={() =>
+                                setForm((prev) =>
+                                  prev ? { ...prev, handoffPreserveRoster: "inherit" } : prev,
+                                )
+                              }
+                            />
+                          ) : undefined
+                        }
+                        theme={theme}
+                        onValueChange={(nextPreserve) =>
+                          setForm((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  handoffPreserveRoster: nextPreserve ? "yes" : "no",
+                                }
+                              : prev,
+                          )
+                        }
+                      />
 
-                  <TextField
-                    label={t("workspace.workspaceHandoffInstructions")}
-                    value={form.handoffInstructions}
-                    placeholder={t("workspace.workspaceHandoffPlaceholder")}
-                    multiline
-                    minHeight={60}
-                    onChangeText={(handoffInstructions) =>
-                      setForm((prev) => (prev ? { ...prev, handoffInstructions } : prev))
-                    }
-                    theme={theme}
-                  />
-                </View>
-              ) : null}
-            </SectionCard>
+                      <ProviderModelPicker
+                        label={t("workspace.receivingModelOverride")}
+                        providers={providers}
+                        provider={form.handoffTargetProvider}
+                        model={form.handoffTargetModel}
+                        allowInherit
+                        inheritLabel={t("workspace.inheritFromGlobal")}
+                        onChange={({ provider, model }) =>
+                          setForm((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  handoffTargetProvider: provider,
+                                  handoffTargetModel: model,
+                                }
+                              : prev,
+                          )
+                        }
+                        theme={theme}
+                        compact={layout.compact}
+                      />
+
+                      <TextField
+                        label={t("workspace.workspaceHandoffInstructions")}
+                        value={form.handoffInstructions}
+                        placeholder={t("workspace.workspaceHandoffPlaceholder")}
+                        multiline
+                        minHeight={60}
+                        onChangeText={(handoffInstructions) =>
+                          setForm((prev) => (prev ? { ...prev, handoffInstructions } : prev))
+                        }
+                        theme={theme}
+                      />
+                    </View>
+                  ) : (
+                    <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                      {t("handoff.globalDisabledHint")}
+                    </Text>
+                  )}
+                </SectionCard>
+              );
+            })()}
 
             {selectedBaseTeam ? (
               <SectionCard

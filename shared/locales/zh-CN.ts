@@ -376,6 +376,17 @@ export const zhCN: TeamForgeLocaleResource = {
     workspaceInstructionsPlaceholder: "在编排器交接期间需保留的工作区专属规则...",
     stateOn: "开",
     stateOff: "关",
+    preserveRosterTitle: "保留 Team Forge 团队阵容",
+    preserveRosterHint:
+      "接手的新编排器将继承相同的专家团队与工作区上下文。",
+    archiveSourceTitle: "交接后归档原代理",
+    archiveSourceHint:
+      "交接成功后自动归档先前的编排器会话。",
+    sourceInherited: "继承全局",
+    sourceOverridden: "已覆盖",
+    resetToInherit: "恢复全局默认 ({{state}})",
+    toggleSavedOn: "已开启此工作区的编排器交接功能。",
+    toggleSavedOff: "已关闭此工作区的编排器交接功能。",
   },
   newWorkspace: {
     fieldTitle: "Team Forge",

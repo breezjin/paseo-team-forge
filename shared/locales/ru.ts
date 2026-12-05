@@ -377,6 +377,17 @@ export const ru: TeamForgeLocaleResource = {
     workspaceInstructionsPlaceholder: "Правила рабочей области, которые нужно сохранять при передачах...",
     stateOn: "ВКЛ",
     stateOff: "ВЫКЛ",
+    preserveRosterTitle: "Сохранить состав команды Team Forge",
+    preserveRosterHint:
+      "Новый оркестратор унаследует ту же команду специалистов и контекст рабочей области.",
+    archiveSourceTitle: "Архивировать исходного агента после передачи",
+    archiveSourceHint:
+      "Автоматически архивировать предыдущую сессию оркестратора после успешной передачи.",
+    sourceInherited: "Наследуется",
+    sourceOverridden: "Переопределено",
+    resetToInherit: "Глобальное ({{state}})",
+    toggleSavedOn: "Передача оркестратора включена для этой рабочей области.",
+    toggleSavedOff: "Передача оркестратора выключена для этой рабочей области.",
   },
   newWorkspace: {
     fieldTitle: "Team Forge",

@@ -377,6 +377,17 @@ export const fr: TeamForgeLocaleResource = {
     workspaceInstructionsPlaceholder: "Règles propres à l'espace à préserver lors des relais...",
     stateOn: "ON",
     stateOff: "OFF",
+    preserveRosterTitle: "Conserver l'équipe Team Forge",
+    preserveRosterHint:
+      "Le nouvel orchestrateur hérite de la même équipe de spécialistes et du contexte de l'espace.",
+    archiveSourceTitle: "Archiver l'agent source après le relais",
+    archiveSourceHint:
+      "Archive automatiquement la session orchestrateur précédente une fois le relais réussi.",
+    sourceInherited: "Hérité",
+    sourceOverridden: "Personnalisé",
+    resetToInherit: "Utiliser le global ({{state}})",
+    toggleSavedOn: "Relais d'orchestrateur activé pour cet espace.",
+    toggleSavedOff: "Relais d'orchestrateur désactivé pour cet espace.",
   },
   newWorkspace: {
     fieldTitle: "Team Forge",

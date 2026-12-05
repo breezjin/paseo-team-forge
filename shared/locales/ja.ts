@@ -377,6 +377,17 @@ export const ja: TeamForgeLocaleResource = {
     workspaceInstructionsPlaceholder: "オーケストレーター引き継ぎ時に保持するワークスペース固有ルール...",
     stateOn: "ON",
     stateOff: "OFF",
+    preserveRosterTitle: "Team Forge ロスターを引き継ぐ",
+    preserveRosterHint:
+      "引き継ぎ先のオーケストレーターが同じ専門家チームとワークスペース文脈を継承します。",
+    archiveSourceTitle: "ハンドオフ後に元のエージェントをアーカイブ",
+    archiveSourceHint:
+      "ハンドオフ完了後、元のオーケストレーターセッションを自動的にアーカイブします。",
+    sourceInherited: "グローバル継承",
+    sourceOverridden: "上書き",
+    resetToInherit: "グローバル設定に戻す ({{state}})",
+    toggleSavedOn: "このワークスペースのオーケストレーターハンドオフをオンにしました。",
+    toggleSavedOff: "このワークスペースのオーケストレーターハンドオフをオフにしました。",
   },
   newWorkspace: {
     fieldTitle: "Team Forge",

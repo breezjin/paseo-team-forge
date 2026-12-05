@@ -13,7 +13,15 @@ import {
 import type { EffectiveTeam } from "../shared/schema";
 import { useTeamForgeI18n } from "./i18n";
 import { ProviderModelPicker } from "./ProviderModelPicker";
-import { ActionButton, ErrorBanner, SectionCard, SourceBadge, TextField } from "./ui-parts";
+import {
+  ActionButton,
+  ErrorBanner,
+  SectionCard,
+  SourceBadge,
+  TextField,
+  ToggleRow,
+  ToggleSwitch,
+} from "./ui-parts";
 
 interface OrchestratorHandoffCardProps {
   workspaceId: string;
@@ -23,6 +31,8 @@ interface OrchestratorHandoffCardProps {
   compact: boolean;
   onOpenAgent?: (agentId: string) => void;
   onEditHandoffConfig?: () => void;
+  onToggleHandoff?: (nextEnabled: boolean) => void;
+  togglingHandoff?: boolean;
 }
 
 function statusColor(status: string, theme: PluginTheme): string {
@@ -39,6 +49,8 @@ export function OrchestratorHandoffCard({
   compact,
   onOpenAgent,
   onEditHandoffConfig,
+  onToggleHandoff,
+  togglingHandoff = false,
 }: OrchestratorHandoffCardProps) {
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -153,11 +165,15 @@ export function OrchestratorHandoffCard({
       title={t("handoff.title")}
       subtitle={t("handoff.subtitle")}
       trailing={
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-          <SourceBadge
-            label={handoffEnabled ? t("handoff.badgeOn") : t("handoff.badgeOff")}
-            variant={handoffEnabled ? "local" : "excluded"}
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          <ToggleSwitch
+            value={handoffEnabled}
+            onLabel={t("handoff.stateOn")}
+            offLabel={t("handoff.stateOff")}
+            accessibilityLabel={t("handoff.title")}
+            disabled={!onToggleHandoff || togglingHandoff}
             theme={theme}
+            onValueChange={(nextEnabled) => onToggleHandoff?.(nextEnabled)}
           />
           <ActionButton
             label={agentsQuery.isFetching ? t("common.refreshing") : t("common.refresh")}
@@ -387,21 +403,16 @@ export function OrchestratorHandoffCard({
             />
           )}
 
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 8,
-              flexWrap: "wrap",
-            }}
-          >
-            <ActionButton
-              label={archiveSource ? t("handoff.archiveSourceOn") : t("handoff.archiveSourceOff")}
-              compact
-              theme={theme}
-              onPress={() => setArchiveSource((prev) => !prev)}
-            />
+          <ToggleRow
+            title={t("handoff.archiveSourceTitle")}
+            description={t("handoff.archiveSourceHint")}
+            value={archiveSource}
+            onLabel={t("handoff.stateOn")}
+            offLabel={t("handoff.stateOff")}
+            theme={theme}
+            onValueChange={setArchiveSource}
+          />
+          <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>
             <ActionButton
               label={
                 handoffMutation.isPending

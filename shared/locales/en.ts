@@ -375,6 +375,17 @@ export const en = {
     workspaceInstructionsPlaceholder: "Optional workspace-specific rules to preserve across orchestrator handoffs...",
     stateOn: "ON",
     stateOff: "OFF",
+    preserveRosterTitle: "Preserve Team Forge Roster",
+    preserveRosterHint:
+      "Receiving orchestrator inherits the same specialist team and workspace domain context.",
+    archiveSourceTitle: "Archive source agent after handoff",
+    archiveSourceHint:
+      "Automatically archive the previous orchestrator session once handoff succeeds.",
+    sourceInherited: "Inherited",
+    sourceOverridden: "Overridden",
+    resetToInherit: "Use global ({{state}})",
+    toggleSavedOn: "Orchestrator Handoff turned ON for this workspace.",
+    toggleSavedOff: "Orchestrator Handoff turned OFF for this workspace.",
   },
   newWorkspace: {
     fieldTitle: "Team Forge",

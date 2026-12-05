@@ -289,6 +289,150 @@ export function WarningBanner({
   );
 }
 
+export function ToggleSwitch({
+  value,
+  onValueChange,
+  theme,
+  onLabel,
+  offLabel,
+  disabled = false,
+  accessibilityLabel,
+}: {
+  value: boolean;
+  onValueChange: (next: boolean) => void;
+  theme: PluginTheme;
+  onLabel?: string;
+  offLabel?: string;
+  disabled?: boolean;
+  accessibilityLabel?: string;
+}) {
+  const statusText = value ? onLabel : offLabel;
+  return (
+    <Pressable
+      accessibilityRole="switch"
+      accessibilityLabel={accessibilityLabel ?? statusText}
+      accessibilityState={{ checked: value, disabled }}
+      disabled={disabled}
+      onPress={() => onValueChange(!value)}
+      style={({ pressed }) => ({
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 8,
+        opacity: disabled ? 0.45 : pressed ? 0.8 : 1,
+      })}
+    >
+      {statusText ? (
+        <Text
+          style={{
+            color: value ? theme.colors.statusSuccess : theme.colors.foregroundMuted,
+            fontSize: 12,
+            fontWeight: "700",
+          }}
+        >
+          {statusText}
+        </Text>
+      ) : null}
+      <View
+        style={{
+          width: 44,
+          height: 24,
+          borderRadius: 999,
+          paddingHorizontal: 2,
+          borderWidth: 1,
+          borderColor: value ? theme.colors.statusSuccess : theme.colors.border,
+          backgroundColor: value ? theme.colors.statusSuccess : theme.colors.surface0,
+          justifyContent: "center",
+          alignItems: value ? "flex-end" : "flex-start",
+        }}
+      >
+        <View
+          style={{
+            width: 18,
+            height: 18,
+            borderRadius: 9,
+            backgroundColor: value ? theme.colors.accentForeground : theme.colors.foregroundMuted,
+          }}
+        />
+      </View>
+    </Pressable>
+  );
+}
+
+export function ToggleRow({
+  title,
+  description,
+  value,
+  onValueChange,
+  theme,
+  onLabel,
+  offLabel,
+  badge,
+  action,
+  disabled = false,
+}: {
+  title: string;
+  description?: string;
+  value: boolean;
+  onValueChange: (next: boolean) => void;
+  theme: PluginTheme;
+  onLabel?: string;
+  offLabel?: string;
+  badge?: ReactNode;
+  action?: ReactNode;
+  disabled?: boolean;
+}) {
+  return (
+    <View
+      style={{
+        backgroundColor: value ? theme.colors.surface2 : theme.colors.surface0,
+        borderWidth: 1,
+        borderColor: value ? theme.colors.statusSuccess : theme.colors.border,
+        borderRadius: 10,
+        paddingHorizontal: 12,
+        paddingVertical: 10,
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 12,
+        flexWrap: "wrap",
+      }}
+    >
+      <Pressable
+        accessibilityRole="switch"
+        accessibilityLabel={title}
+        accessibilityState={{ checked: value, disabled }}
+        disabled={disabled}
+        onPress={() => onValueChange(!value)}
+        style={{ flex: 1, minWidth: 180, gap: 3, opacity: disabled ? 0.55 : 1 }}
+      >
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+          <Text style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "600" }}>
+            {title}
+          </Text>
+          {badge}
+        </View>
+        {description ? (
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11.5, lineHeight: 16 }}>
+            {description}
+          </Text>
+        ) : null}
+      </Pressable>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        {action}
+        <ToggleSwitch
+          value={value}
+          onValueChange={onValueChange}
+          onLabel={onLabel}
+          offLabel={offLabel}
+          disabled={disabled}
+          accessibilityLabel={title}
+          theme={theme}
+        />
+      </View>
+    </View>
+  );
+}
+
 export function ErrorBanner({
   message,
   theme,

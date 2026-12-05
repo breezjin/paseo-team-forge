@@ -32,6 +32,8 @@ import {
   SectionCard,
   SourceBadge,
   TextField,
+  ToggleRow,
+  ToggleSwitch,
   WarningBanner,
 } from "./ui-parts";
 
@@ -1042,19 +1044,15 @@ export function GlobalTeamsScreen({ theme, layout }: PluginScreenProps) {
                   title={t("handoff.configTitle")}
                   subtitle={t("handoff.configSubtitle")}
                   trailing={
-                    <ActionButton
-                      label={
-                        draft.orchestrator.handoff?.enabled
-                          ? t("common.enabled")
-                          : t("common.disabled")
-                      }
-                      variant={draft.orchestrator.handoff?.enabled ? "primary" : "secondary"}
-                      compact
+                    <ToggleSwitch
+                      value={draft.orchestrator.handoff?.enabled ?? false}
+                      onLabel={t("handoff.stateOn")}
+                      offLabel={t("handoff.stateOff")}
+                      accessibilityLabel={t("handoff.configTitle")}
                       theme={theme}
-                      onPress={() =>
+                      onValueChange={(nextEnabled) =>
                         setDraft((prev) => {
                           if (!prev) return prev;
-                          const nextEnabled = !(prev.orchestrator.handoff?.enabled ?? false);
                           return {
                             ...prev,
                             orchestrator: {
@@ -1080,33 +1078,30 @@ export function GlobalTeamsScreen({ theme, layout }: PluginScreenProps) {
 
                   {draft.orchestrator.handoff?.enabled ? (
                     <View style={{ gap: 10 }}>
-                      <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
-                        <ActionButton
-                          label={
-                            (draft.orchestrator.handoff.preserveTeamRoster ?? true)
-                              ? t("handoff.preserveRosterOn")
-                              : t("handoff.preserveRosterOff")
-                          }
-                          compact
-                          theme={theme}
-                          onPress={() =>
-                            setDraft((prev) => {
-                              if (!prev) return prev;
-                              const cur = prev.orchestrator.handoff ?? { enabled: true };
-                              return {
-                                ...prev,
-                                orchestrator: {
-                                  ...prev.orchestrator,
-                                  handoff: {
-                                    ...cur,
-                                    preserveTeamRoster: !(cur.preserveTeamRoster ?? true),
-                                  },
+                      <ToggleRow
+                        title={t("handoff.preserveRosterTitle")}
+                        description={t("handoff.preserveRosterHint")}
+                        value={draft.orchestrator.handoff.preserveTeamRoster ?? true}
+                        onLabel={t("handoff.stateOn")}
+                        offLabel={t("handoff.stateOff")}
+                        theme={theme}
+                        onValueChange={(nextPreserve) =>
+                          setDraft((prev) => {
+                            if (!prev) return prev;
+                            const cur = prev.orchestrator.handoff ?? { enabled: true };
+                            return {
+                              ...prev,
+                              orchestrator: {
+                                ...prev.orchestrator,
+                                handoff: {
+                                  ...cur,
+                                  preserveTeamRoster: nextPreserve,
                                 },
-                              };
-                            })
-                          }
-                        />
-                      </View>
+                              },
+                            };
+                          })
+                        }
+                      />
 
                       <ProviderModelPicker
                         label={t("handoff.defaultReceivingLabel")}

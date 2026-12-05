@@ -377,6 +377,17 @@ export const es: TeamForgeLocaleResource = {
     workspaceInstructionsPlaceholder: "Reglas opcionales del espacio a preservar entre relevos...",
     stateOn: "ON",
     stateOff: "OFF",
+    preserveRosterTitle: "Conservar equipo de Team Forge",
+    preserveRosterHint:
+      "El nuevo orquestador hereda el mismo equipo de especialistas y el contexto del espacio de trabajo.",
+    archiveSourceTitle: "Archivar agente original tras el traspaso",
+    archiveSourceHint:
+      "Archiva automáticamente la sesión anterior del orquestador cuando el traspaso finaliza.",
+    sourceInherited: "Heredado",
+    sourceOverridden: "Sobrescrito",
+    resetToInherit: "Usar global ({{state}})",
+    toggleSavedOn: "Traspaso de orquestador activado para este espacio.",
+    toggleSavedOff: "Traspaso de orquestador desactivado para este espacio.",
   },
   newWorkspace: {
     fieldTitle: "Team Forge",

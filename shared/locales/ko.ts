@@ -377,6 +377,17 @@ export const ko: TeamForgeLocaleResource = {
     workspaceInstructionsPlaceholder: "오케스트레이터 핸드오프 시 유지할 워크스페이스별 규칙...",
     stateOn: "켜짐",
     stateOff: "꺼짐",
+    preserveRosterTitle: "Team Forge 로스터 유지",
+    preserveRosterHint:
+      "인계받는 새 오케스트레이터가 동일한 전문가 팀 로스터와 워크스페이스 컨텍스트를 그대로 이어받습니다.",
+    archiveSourceTitle: "핸드오프 후 기존 에이전트 보관",
+    archiveSourceHint:
+      "인계가 성공하면 기존 오케스트레이터 세션을 자동으로 보관(archive)합니다.",
+    sourceInherited: "글로벌 상속",
+    sourceOverridden: "재정의",
+    resetToInherit: "글로벌 기본값 ({{state}})",
+    toggleSavedOn: "이 워크스페이스의 오케스트레이터 핸드오프를 켰습니다.",
+    toggleSavedOff: "이 워크스페이스의 오케스트레이터 핸드오프를 껐습니다.",
   },
   newWorkspace: {
     fieldTitle: "Team Forge",

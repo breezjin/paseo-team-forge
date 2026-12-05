@@ -377,6 +377,17 @@ export const ar: TeamForgeLocaleResource = {
     workspaceInstructionsPlaceholder: "قواعد اختيارية خاصة بمساحة العمل للحفاظ عليها عبر عمليات التسليم...",
     stateOn: "مفعّل",
     stateOff: "معطّل",
+    preserveRosterTitle: "الاحتفاظ بفريق Team Forge",
+    preserveRosterHint:
+      "يرث المنسّق الجديد نفس فريق المختصين وسياق مساحة العمل.",
+    archiveSourceTitle: "أرشفة الوكيل الأصلي بعد التسليم",
+    archiveSourceHint:
+      "أرشفة جلسة المنسّق السابقة تلقائيًا عند نجاح التسليم.",
+    sourceInherited: "موروث",
+    sourceOverridden: "مخصص",
+    resetToInherit: "الافتراضي العام ({{state}})",
+    toggleSavedOn: "تم تفعيل تسليم المنسّق لمساحة العمل هذه.",
+    toggleSavedOff: "تم إيقاف تسليم المنسّق لمساحة العمل هذه.",
   },
   newWorkspace: {
     fieldTitle: "Team Forge",

@@ -377,6 +377,17 @@ export const ptBR: TeamForgeLocaleResource = {
     workspaceInstructionsPlaceholder: "Regras opcionais do workspace para preservar entre transferências...",
     stateOn: "ON",
     stateOff: "OFF",
+    preserveRosterTitle: "Preservar equipe Team Forge",
+    preserveRosterHint:
+      "O novo orquestrador herda a mesma equipe de especialistas e o contexto do workspace.",
+    archiveSourceTitle: "Arquivar agente original após handoff",
+    archiveSourceHint:
+      "Arquiva automaticamente a sessão anterior do orquestrador assim que o handoff concluir.",
+    sourceInherited: "Herdado",
+    sourceOverridden: "Personalizado",
+    resetToInherit: "Usar global ({{state}})",
+    toggleSavedOn: "Handoff de orquestrador ativado neste workspace.",
+    toggleSavedOff: "Handoff de orquestrador desativado neste workspace.",
   },
   newWorkspace: {
     fieldTitle: "Team Forge",
