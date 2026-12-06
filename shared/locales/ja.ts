@@ -388,6 +388,18 @@ export const ja: TeamForgeLocaleResource = {
     resetToInherit: "グローバル設定に戻す ({{state}})",
     toggleSavedOn: "このワークスペースのオーケストレーターハンドオフをオンにしました。",
     toggleSavedOff: "このワークスペースのオーケストレーターハンドオフをオフにしました。",
+    modeReset: "最小初期化リセット",
+    resetModeButton: "最小初期化リセット",
+    resetModeHint:
+      "/clear や長い履歴要約を行わず、古いチームセッションを整理して軽量な初期状態で新しいオーケストレーターを即座に開始します。",
+    forceResetButton: "初期化強制ハンドオフ",
+    forceResettingButton: "初期化中...",
+    forceResetToast:
+      "最小初期化完了 — \"{{title}}\" を開始（サブセッション {{count}} 件整理）",
+    archiveSubsessionsTitle: "チームのサブセッションを整理",
+    archiveSubsessionsHint:
+      "このワークスペースの完了済み・子サブセッションもアーカイブしてクリーンに開始します。",
+    resetCompletedDetail: "チームサブセッション {{count}} 件整理 • 最小初期化コンテキスト",
   },
   newWorkspace: {
     fieldTitle: "Team Forge",

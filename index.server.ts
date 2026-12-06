@@ -422,9 +422,11 @@ export default function contribute(server: PluginServerContext) {
         briefingMode,
         customBriefing,
         archiveSource,
+        archiveSubsessions,
       },
       context,
     ) => {
+      subsessionCleaner.attach(context.paseo);
       await ensureCatalogSeeded(context.paseo);
       const [workspaceDir, preferredLanguage] = await Promise.all([
         resolveWorkspaceDirectory(workspaceId, context),
@@ -444,20 +446,28 @@ export default function contribute(server: PluginServerContext) {
         briefingMode,
         customBriefing,
         archiveSource,
+        archiveSubsessions,
         preferredLanguage,
+        getKnownParentId: (id) => sessionTracker.getKnownParentAgentId(id),
       });
 
-      sessionTracker.onHandoffExecuted({
-        workspaceId,
-        sourceAgentId: result.sourceAgentId,
-        newAgentId: result.newAgentId,
-        title: result.title,
-        provider: result.provider,
-        model: result.model,
-        generation: result.generation,
-        teamId: resolved.effectiveTeam?.globalTeamId ?? null,
-        teamName: resolved.effectiveTeam?.globalTeamName ?? null,
-      });
+      if (result.sourceAgentId) {
+        sessionTracker.onHandoffExecuted({
+          workspaceId,
+          sourceAgentId: result.sourceAgentId,
+          newAgentId: result.newAgentId,
+          title: result.title,
+          provider: result.provider,
+          model: result.model,
+          generation: result.generation,
+          teamId: resolved.effectiveTeam?.globalTeamId ?? null,
+          teamName: resolved.effectiveTeam?.globalTeamName ?? null,
+        });
+      }
+
+      if (result.archivedSource || result.archivedSubsessionsCount > 0 || !result.sourceAgentId) {
+        sessionTracker.notifyRefresh(workspaceId);
+      }
 
       return result;
     },

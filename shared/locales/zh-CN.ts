@@ -387,6 +387,18 @@ export const zhCN: TeamForgeLocaleResource = {
     resetToInherit: "恢复全局默认 ({{state}})",
     toggleSavedOn: "已开启此工作区的编排器交接功能。",
     toggleSavedOff: "已关闭此工作区的编排器交接功能。",
+    modeReset: "最小初始化优化重置",
+    resetModeButton: "最小初始化重置",
+    resetModeHint:
+      "跳过 /clear 与冗长摘要——自动归档旧团队会话，并以精简初始状态立即启动全新的优化编排器。",
+    forceResetButton: "强制初始化交接",
+    forceResettingButton: "正在初始化...",
+    forceResetToast:
+      "初始化优化完成 — 已启动「{{title}}」（已归档 {{count}} 个子会话）",
+    archiveSubsessionsTitle: "同时清理团队子会话",
+    archiveSubsessionsHint:
+      "归档此工作区中已结束或关联的子会话，让新团队会话干净启动。",
+    resetCompletedDetail: "已归档 {{count}} 个团队子会话 • 精简初始化上下文",
   },
   newWorkspace: {
     fieldTitle: "Team Forge",

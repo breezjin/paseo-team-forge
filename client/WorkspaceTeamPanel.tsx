@@ -212,7 +212,44 @@ export function WorkspaceTeamPanel({
     mutationFn: (agentId: string) =>
       handoffOrchestrator({ workspaceId, sourceAgentId: agentId }),
     onSuccess: (res) => {
-      toast.show(t("handoff.toastSuccess", { title: res.title }), { variant: "success" });
+      void queryClient.invalidateQueries({ queryKey: ["teamForge", "dashboard"] });
+      void queryClient.invalidateQueries({ queryKey: ["teamForge", "workspaceAgents", workspaceId] });
+      toast.show(
+        t("handoff.toastSuccess", {
+          title: res.title,
+          provider: res.provider,
+          model: res.model,
+        }),
+        { variant: "success" },
+      );
+      if (res.newAgentId && navigation?.openAgent) {
+        navigation.openAgent({ agentId: res.newAgentId });
+      }
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : String(err));
+    },
+  });
+
+  const forceResetHandoffMutation = useMutation({
+    mutationFn: (agentId: string | null) =>
+      handoffOrchestrator({
+        workspaceId,
+        ...(agentId ? { sourceAgentId: agentId } : {}),
+        briefingMode: "reset",
+        archiveSource: true,
+        archiveSubsessions: true,
+      }),
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({ queryKey: ["teamForge", "dashboard"] });
+      void queryClient.invalidateQueries({ queryKey: ["teamForge", "workspaceAgents", workspaceId] });
+      toast.show(
+        t("handoff.forceResetToast", {
+          title: res.title,
+          count: res.archivedSubsessionsCount,
+        }),
+        { variant: "success" },
+      );
       if (res.newAgentId && navigation?.openAgent) {
         navigation.openAgent({ agentId: res.newAgentId });
       }
@@ -688,6 +725,8 @@ export function WorkspaceTeamPanel({
                 : undefined
             }
             onRequestHandoff={(agentId) => quickHandoffMutation.mutate(agentId)}
+            onRequestForceResetHandoff={(agentId) => forceResetHandoffMutation.mutate(agentId)}
+            forceResetting={forceResetHandoffMutation.isPending}
           />
         ) : tab === "roster" ? (
           !wsData?.overlay ? (

@@ -46,6 +46,29 @@ export interface SessionDashboardViewProps {
   onOpenAgent?: (agentId: string) => void;
   onOpenWorkspace?: (workspaceId: string) => void;
   onRequestHandoff?: (agentId: string, workspaceId: string) => void;
+  onRequestForceResetHandoff?: (agentId: string | null, workspaceId: string) => void;
+  forceResetting?: boolean;
+}
+
+function pickPrimaryOrchestratorId(sessions: readonly DashboardAgentSession[]): string | null {
+  const candidates = sessions.filter(
+    (s) => !s.background && s.status !== "closed" && !s.parentAgentId && !s.matchedMemberId,
+  );
+  if (candidates.length === 0) return null;
+  const rank = (status: string): number => {
+    if (status === "running") return 0;
+    if (status === "initializing") return 1;
+    if (status === "idle") return 2;
+    return 3;
+  };
+  const sorted = [...candidates].sort((a, b) => {
+    const diff = rank(a.status) - rank(b.status);
+    if (diff !== 0) return diff;
+    const bTime = b.lastActivityAt ? Date.parse(b.lastActivityAt) : 0;
+    const aTime = a.lastActivityAt ? Date.parse(a.lastActivityAt) : 0;
+    return bTime - aTime;
+  });
+  return sorted[0]?.id ?? null;
 }
 
 function getStatusColor(
@@ -159,6 +182,8 @@ interface SessionNodeCardProps {
   formatStatusLabel: (status: string) => string;
   onOpenAgent?: (agentId: string) => void;
   onRequestHandoff?: (agentId: string, workspaceId: string) => void;
+  onRequestForceResetHandoff?: (agentId: string | null, workspaceId: string) => void;
+  forceResetting?: boolean;
 }
 
 const SessionNodeCard = memo(function SessionNodeCard({
@@ -170,6 +195,8 @@ const SessionNodeCard = memo(function SessionNodeCard({
   formatStatusLabel,
   onOpenAgent,
   onRequestHandoff,
+  onRequestForceResetHandoff,
+  forceResetting = false,
 }: SessionNodeCardProps) {
   const { t, subsessionFinishedTtlMs } = useTeamForgeI18n();
   const { session: baseSession, relation, depth, children } = node;
@@ -430,6 +457,23 @@ const SessionNodeCard = memo(function SessionNodeCard({
                     {formatStatusLabel(session.status)}
                   </Text>
                 </View>
+                {onRequestForceResetHandoff &&
+                session.workspaceId &&
+                !isSubagentNode &&
+                session.status !== "closed" ? (
+                  <ActionButton
+                    label={
+                      forceResetting
+                        ? t("handoff.forceResettingButton")
+                        : t("handoff.forceResetButton")
+                    }
+                    variant="secondary"
+                    compact
+                    disabled={forceResetting}
+                    theme={theme}
+                    onPress={() => onRequestForceResetHandoff(session.id, session.workspaceId!)}
+                  />
+                ) : null}
                 {onRequestHandoff &&
                 session.workspaceId &&
                 !isSubagentNode &&
@@ -467,6 +511,8 @@ const SessionNodeCard = memo(function SessionNodeCard({
                 formatStatusLabel={formatStatusLabel}
                 onOpenAgent={onOpenAgent}
                 onRequestHandoff={onRequestHandoff}
+                onRequestForceResetHandoff={onRequestForceResetHandoff}
+                forceResetting={forceResetting}
               />
             ))}
           </View>
@@ -628,6 +674,23 @@ const SessionNodeCard = memo(function SessionNodeCard({
 
             {/* Quick Actions */}
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+              {onRequestForceResetHandoff &&
+              session.workspaceId &&
+              !isSubagentNode &&
+              session.status !== "closed" ? (
+                <ActionButton
+                  label={
+                    forceResetting
+                      ? t("handoff.forceResettingButton")
+                      : t("handoff.forceResetButton")
+                  }
+                  variant="secondary"
+                  compact
+                  disabled={forceResetting}
+                  theme={theme}
+                  onPress={() => onRequestForceResetHandoff(session.id, session.workspaceId!)}
+                />
+              ) : null}
               {onRequestHandoff &&
               session.workspaceId &&
               !isSubagentNode &&
@@ -803,6 +866,8 @@ const SessionNodeCard = memo(function SessionNodeCard({
               formatStatusLabel={formatStatusLabel}
               onOpenAgent={onOpenAgent}
               onRequestHandoff={onRequestHandoff}
+              onRequestForceResetHandoff={onRequestForceResetHandoff}
+              forceResetting={forceResetting}
             />
           ))}
         </View>
@@ -818,6 +883,8 @@ export function SessionDashboardView({
   onOpenAgent,
   onOpenWorkspace,
   onRequestHandoff,
+  onRequestForceResetHandoff,
+  forceResetting = false,
 }: SessionDashboardViewProps) {
   const { t, subsessionFinishedTtlMs } = useTeamForgeI18n();
   const queryClient = useQueryClient();
@@ -1470,48 +1537,68 @@ export function SessionDashboardView({
       : []),
   ];
 
-  const renderWorkspaceHeaderTrailing = (ws: DashboardWorkspaceSummary | null) => (
-    <View
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 6,
-        flexWrap: "wrap",
-      }}
-    >
-      {ws?.branch ? (
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 4,
-            backgroundColor: theme.colors.surface0,
-            borderWidth: 1,
-            borderColor: theme.colors.border,
-            borderRadius: 6,
-            paddingHorizontal: 7,
-            paddingVertical: 3,
-          }}
-        >
-          <Icon name="GitBranch" size={11} color={theme.colors.foregroundMuted} />
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-            {ws.branch}
-          </Text>
-        </View>
-      ) : null}
-      {ws?.handoffEnabled ? (
-        <SourceBadge label={t("handoff.badgeOn")} variant="local" theme={theme} />
-      ) : null}
-      {!workspaceId && ws && onOpenWorkspace ? (
-        <ActionButton
-          label={t("dashboard.openWorkspace")}
-          compact
-          theme={theme}
-          onPress={() => onOpenWorkspace(ws.workspaceId)}
-        />
-      ) : null}
-    </View>
-  );
+  const renderWorkspaceHeaderTrailing = (
+    ws: DashboardWorkspaceSummary | null,
+    sessions: readonly DashboardAgentSession[],
+  ) => {
+    const primaryOrchestratorId = pickPrimaryOrchestratorId(sessions);
+    return (
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 6,
+          flexWrap: "wrap",
+        }}
+      >
+        {ws?.branch ? (
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 4,
+              backgroundColor: theme.colors.surface0,
+              borderWidth: 1,
+              borderColor: theme.colors.border,
+              borderRadius: 6,
+              paddingHorizontal: 7,
+              paddingVertical: 3,
+            }}
+          >
+            <Icon name="GitBranch" size={11} color={theme.colors.foregroundMuted} />
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+              {ws.branch}
+            </Text>
+          </View>
+        ) : null}
+        {ws?.handoffEnabled ? (
+          <SourceBadge label={t("handoff.badgeOn")} variant="local" theme={theme} />
+        ) : null}
+        {ws && onRequestForceResetHandoff ? (
+          <ActionButton
+            label={
+              forceResetting
+                ? t("handoff.forceResettingButton")
+                : t("handoff.forceResetButton")
+            }
+            variant="primary"
+            compact
+            disabled={forceResetting}
+            theme={theme}
+            onPress={() => onRequestForceResetHandoff(primaryOrchestratorId, ws.workspaceId)}
+          />
+        ) : null}
+        {!workspaceId && ws && onOpenWorkspace ? (
+          <ActionButton
+            label={t("dashboard.openWorkspace")}
+            compact
+            theme={theme}
+            onPress={() => onOpenWorkspace(ws.workspaceId)}
+          />
+        ) : null}
+      </View>
+    );
+  };
 
   /** Full-width Live Dynamic Flow card for Tab 1 (실시간 현황) */
   const renderLiveFlowWorkspaceCard = (group: (typeof workspaceGroups)[number]) => {
@@ -1527,7 +1614,7 @@ export function SessionDashboardView({
         key={wsKey}
         title={title}
         subtitle={subtitle}
-        trailing={renderWorkspaceHeaderTrailing(ws)}
+        trailing={renderWorkspaceHeaderTrailing(ws, group.sessions)}
         theme={theme}
       >
         <TeamFlowGraph
@@ -1565,7 +1652,7 @@ export function SessionDashboardView({
         key={wsKey}
         title={title}
         subtitle={subtitle}
-        trailing={renderWorkspaceHeaderTrailing(ws)}
+        trailing={renderWorkspaceHeaderTrailing(ws, group.sessions)}
         theme={theme}
       >
         {group.sessions.length === 0 ? (
@@ -1608,6 +1695,8 @@ export function SessionDashboardView({
                       formatStatusLabel={formatStatusLabel}
                       onOpenAgent={onOpenAgent}
                       onRequestHandoff={onRequestHandoff}
+                      onRequestForceResetHandoff={onRequestForceResetHandoff}
+                      forceResetting={forceResetting}
                     />
                   ))}
                 </View>
@@ -1655,6 +1744,8 @@ export function SessionDashboardView({
                       formatStatusLabel={formatStatusLabel}
                       onOpenAgent={onOpenAgent}
                       onRequestHandoff={onRequestHandoff}
+                      onRequestForceResetHandoff={onRequestForceResetHandoff}
+                      forceResetting={forceResetting}
                     />
                   ))}
                 </View>

@@ -388,6 +388,18 @@ export const ptBR: TeamForgeLocaleResource = {
     resetToInherit: "Usar global ({{state}})",
     toggleSavedOn: "Handoff de orquestrador ativado neste workspace.",
     toggleSavedOff: "Handoff de orquestrador desativado neste workspace.",
+    modeReset: "reinicialização mínima otimizada",
+    resetModeButton: "Reinicialização mínima",
+    resetModeHint:
+      "Dispensa /clear e resumos longos — arquiva sessões antigas da equipe e inicia um orquestrador limpo imediatamente.",
+    forceResetButton: "Handoff com reset forçado",
+    forceResettingButton: "Reiniciando...",
+    forceResetToast:
+      "Reset otimizado concluído — \"{{title}}\" iniciado ({{count}} subsessão(ões) arquivada(s))",
+    archiveSubsessionsTitle: "Limpar subsessões da equipe",
+    archiveSubsessionsHint:
+      "Arquiva subsessões filhas ou concluídas neste workspace para começar limpo.",
+    resetCompletedDetail: "{{count}} subsessão(ões) arquivada(s) • contexto mínimo limpo",
   },
   newWorkspace: {
     fieldTitle: "Team Forge",

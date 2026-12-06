@@ -388,6 +388,18 @@ export const ar: TeamForgeLocaleResource = {
     resetToInherit: "الافتراضي العام ({{state}})",
     toggleSavedOn: "تم تفعيل تسليم المنسّق لمساحة العمل هذه.",
     toggleSavedOff: "تم إيقاف تسليم المنسّق لمساحة العمل هذه.",
+    modeReset: "إعادة تهيئة مصغّرة محسّنة",
+    resetModeButton: "تهيئة مصغّرة",
+    resetModeHint:
+      "يتجاوز /clear والملخصات الطويلة — يؤرشف جلسات الفريق القديمة ويبدأ منسّقًا جديدًا نظيفًا فورًا.",
+    forceResetButton: "تسليم بإعادة تهيئة قسرية",
+    forceResettingButton: "جارٍ إعادة التهيئة...",
+    forceResetToast:
+      "اكتملت التهيئة المحسّنة — تم بدء \"{{title}}\" (أرشفة {{count}} جلسة فرعية)",
+    archiveSubsessionsTitle: "تنظيف الجلسات الفرعية للفريق",
+    archiveSubsessionsHint:
+      "أرشفة الجلسات الفرعية المنتهية أو التابعة في مساحة العمل للبدء بسياق نظيف.",
+    resetCompletedDetail: "تمت أرشفة {{count}} جلسة فرعية • سياق تهيئة نظيف",
   },
   newWorkspace: {
     fieldTitle: "Team Forge",

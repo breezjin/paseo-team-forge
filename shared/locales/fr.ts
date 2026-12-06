@@ -388,6 +388,18 @@ export const fr: TeamForgeLocaleResource = {
     resetToInherit: "Utiliser le global ({{state}})",
     toggleSavedOn: "Relais d'orchestrateur activé pour cet espace.",
     toggleSavedOff: "Relais d'orchestrateur désactivé pour cet espace.",
+    modeReset: "réinitialisation minimale optimisée",
+    resetModeButton: "Réinitialisation minimale",
+    resetModeHint:
+      "Évite /clear et les longs résumés : archive les anciennes sessions d'équipe et démarre aussitôt un orchestrateur propre.",
+    forceResetButton: "Relais réinitialisation forcée",
+    forceResettingButton: "Réinitialisation...",
+    forceResetToast:
+      "Réinitialisation optimisée terminée — \"{{title}}\" démarré ({{count}} sous-session(s) archivée(s))",
+    archiveSubsessionsTitle: "Nettoyer les sous-sessions d'équipe",
+    archiveSubsessionsHint:
+      "Archive les sous-sessions terminées ou enfants de cet espace pour repartir proprement.",
+    resetCompletedDetail: "{{count}} sous-session(s) archivée(s) • contexte minimal propre",
   },
   newWorkspace: {
     fieldTitle: "Team Forge",

@@ -386,6 +386,18 @@ export const en = {
     resetToInherit: "Use global ({{state}})",
     toggleSavedOn: "Orchestrator Handoff turned ON for this workspace.",
     toggleSavedOff: "Orchestrator Handoff turned OFF for this workspace.",
+    modeReset: "optimized minimal reset",
+    resetModeButton: "Minimal Reset",
+    resetModeHint:
+      "Skips /clear and timeline summaries — archives stale team sessions and starts a fresh, zero-bloat orchestrator immediately.",
+    forceResetButton: "Force Reset Handoff",
+    forceResettingButton: "Resetting...",
+    forceResetToast:
+      "Optimized reset complete — started \"{{title}}\" (archived {{count}} subsession(s))",
+    archiveSubsessionsTitle: "Clean up team subsessions",
+    archiveSubsessionsHint:
+      "Archive finished or child subsessions in this workspace so the fresh team session starts clean.",
+    resetCompletedDetail: "Archived {{count}} team subsession(s) • fresh zero-bloat context",
   },
   newWorkspace: {
     fieldTitle: "Team Forge",

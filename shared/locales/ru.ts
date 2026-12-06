@@ -388,6 +388,18 @@ export const ru: TeamForgeLocaleResource = {
     resetToInherit: "Глобальное ({{state}})",
     toggleSavedOn: "Передача оркестратора включена для этой рабочей области.",
     toggleSavedOff: "Передача оркестратора выключена для этой рабочей области.",
+    modeReset: "минимальный оптимизированный сброс",
+    resetModeButton: "Минимальный сброс",
+    resetModeHint:
+      "Без /clear и долгих сводок: архивирует старые сессии команды и сразу запускает чистый оркестратор.",
+    forceResetButton: "Принудительный сброс-передача",
+    forceResettingButton: "Сброс...",
+    forceResetToast:
+      "Сброс завершён — запущен «{{title}}» (архивировано подсессий: {{count}})",
+    archiveSubsessionsTitle: "Очистить подсессии команды",
+    archiveSubsessionsHint:
+      "Архивирует дочерние и завершённые подсессии этого пространства для чистого старта.",
+    resetCompletedDetail: "Архивировано подсессий: {{count}} • чистый минимальный контекст",
   },
   newWorkspace: {
     fieldTitle: "Team Forge",

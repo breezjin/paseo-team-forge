@@ -388,6 +388,18 @@ export const ko: TeamForgeLocaleResource = {
     resetToInherit: "글로벌 기본값 ({{state}})",
     toggleSavedOn: "이 워크스페이스의 오케스트레이터 핸드오프를 켰습니다.",
     toggleSavedOff: "이 워크스페이스의 오케스트레이터 핸드오프를 껐습니다.",
+    modeReset: "기본 초기화 최적화",
+    resetModeButton: "기본 초기화 최적화",
+    resetModeHint:
+      "/clear나 긴 대화 요약 없이 기존 팀 세션을 정리하고, 최소 초기화 상태로 최적화한 새 오케스트레이터를 즉시 시작합니다.",
+    forceResetButton: "초기화 강제 핸드오프",
+    forceResettingButton: "초기화 중...",
+    forceResetToast:
+      "기본 초기화 완료 — \"{{title}}\" 시작 (서브세션 {{count}}개 정리)",
+    archiveSubsessionsTitle: "기존 팀 서브세션 함께 정리",
+    archiveSubsessionsHint:
+      "기존 오케스트레이터의 하위·완료된 서브세션을 함께 보관해 새 팀 세션을 깔끔하게 시작합니다.",
+    resetCompletedDetail: "팀 서브세션 {{count}}개 정리 완료 • 최소 초기화 컨텍스트",
   },
   newWorkspace: {
     fieldTitle: "Team Forge",

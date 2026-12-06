@@ -5,9 +5,11 @@ import {
   buildFallbackHandoffBriefing,
   buildHandoffAgentMetadata,
   buildHandoffTitle,
+  buildResetHandoffBriefing,
   formatTimelineForHandoff,
   HANDOFF_METADATA_KEYS,
   resolveHandoffEnabledForAgent,
+  selectSubsessionsToArchiveForReset,
 } from "./handoff";
 import { mergeTeam } from "./merger";
 import { buildHandoffProtocolMarkdown, buildOrchestratorPrompt } from "./prompt-builder";
@@ -215,5 +217,112 @@ describe("Orchestrator Handoff runtime helpers", () => {
     const pattern = /^[a-z][a-z0-9._-]*$/;
     expect(pattern.test(listWorkspaceAgentsRpc.name)).toBe(true);
     expect(pattern.test(handoffOrchestratorRpc.name)).toBe(true);
+  });
+
+  it("formats Force Reset Handoff titles and minimal initialization briefings without transcript bloat", () => {
+    expect(buildHandoffTitle("[Handoff #3] Auth flow", undefined, 4, "reset")).toBe(
+      "[Fresh #4] Auth flow",
+    );
+    expect(buildHandoffTitle(undefined, undefined, 1, "reset", "Core Engineering")).toBe(
+      "[Fresh] Core Engineering",
+    );
+    expect(buildHandoffTitle("[Fresh #2] Auth flow", "Polish UI", 3, "reset")).toBe(
+      "[Fresh #3] Polish UI",
+    );
+
+    const effective = mergeTeam(BASE_TEAM, null);
+    const koBriefing = buildResetHandoffBriefing({
+      effectiveTeam: effective,
+      preferredLanguage: "ko",
+      task: "대시보드 최적화",
+      instructions: "불필요한 로그를 남기지 마세요.",
+    });
+    expect(koBriefing).toContain("기본 초기화 최적화 세션");
+    expect(koBriefing).toContain("Core Engineering");
+    expect(koBriefing).toContain("대시보드 최적화");
+    expect(koBriefing).toContain("불필요한 로그를 남기지 마세요.");
+    expect(koBriefing).not.toContain("Recent Session Transcript");
+
+    const enBriefing = buildResetHandoffBriefing({
+      effectiveTeam: effective,
+      preferredLanguage: "en",
+    });
+    expect(enBriefing).toContain("Optimized Team Reset");
+    expect(enBriefing).toContain("Core Engineering");
+    expect(enBriefing).toContain("Startup Directive");
+  });
+
+  it("selects only safe workspace team subsessions to archive during Force Reset Handoff", () => {
+    const rawAgents = [
+      // Source orchestrator & new orchestrator (never selected here)
+      { id: "orch-old", workspaceId: "ws-1", status: "running" },
+      { id: "orch-new", workspaceId: "ws-1", status: "initializing" },
+      // Direct child & grandchild of source orchestrator -> MUST archive
+      {
+        id: "sub-child-1",
+        workspaceId: "ws-1",
+        status: "idle",
+        labels: { "paseo.parent-agent-id": "orch-old" },
+      },
+      {
+        id: "sub-grandchild",
+        workspaceId: "ws-1",
+        status: "running",
+        labels: { "paseo.parent-agent-id": "sub-child-1" },
+      },
+      // Idle stale subsession under another root in same workspace -> archive
+      {
+        id: "sub-stale-idle",
+        workspaceId: "ws-1",
+        status: "idle",
+        labels: { "paseo.parent-agent-id": "orch-other" },
+      },
+      // Running subsession under another root in same workspace -> KEEP (don't disrupt unrelated active run)
+      {
+        id: "sub-other-running",
+        workspaceId: "ws-1",
+        status: "running",
+        labels: { "paseo.parent-agent-id": "orch-other" },
+      },
+      // Subsession with pending permission -> KEEP
+      {
+        id: "sub-pending-perm",
+        workspaceId: "ws-1",
+        status: "idle",
+        labels: { "paseo.parent-agent-id": "orch-other" },
+        pendingPermissions: [{ id: "p1" }],
+      },
+      // Handoff continuation orchestrator -> KEEP
+      {
+        id: "orch-handoff",
+        workspaceId: "ws-1",
+        status: "idle",
+        labels: { "paseo.parent-agent-id": "orch-old" },
+        metadata: { [HANDOFF_METADATA_KEYS.fromAgentId]: "orch-old" },
+      },
+      // Different workspace -> KEEP
+      {
+        id: "sub-other-ws",
+        workspaceId: "ws-2",
+        status: "idle",
+        labels: { "paseo.parent-agent-id": "orch-2" },
+      },
+      // Already archived -> SKIP
+      {
+        id: "sub-archived",
+        workspaceId: "ws-1",
+        status: "closed",
+        archivedAt: "2026-04-01T00:00:00.000Z",
+        labels: { "paseo.parent-agent-id": "orch-old" },
+      },
+    ];
+
+    const selected = selectSubsessionsToArchiveForReset(rawAgents, {
+      workspaceId: "ws-1",
+      sourceAgentId: "orch-old",
+      newAgentId: "orch-new",
+    });
+
+    expect(selected.sort()).toEqual(["sub-child-1", "sub-grandchild", "sub-stale-idle"]);
   });
 });

@@ -69,13 +69,14 @@ export function OrchestratorHandoffCard({
   const agents = agentsQuery.data?.agents ?? [];
 
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
-  const [briefingMode, setBriefingMode] = useState<"auto" | "manual">("auto");
+  const [briefingMode, setBriefingMode] = useState<"auto" | "manual" | "reset">("auto");
   const [taskInput, setTaskInput] = useState("");
   const [customBriefing, setCustomBriefing] = useState("");
   const [targetProvider, setTargetProvider] = useState("");
   const [targetModel, setTargetModel] = useState("");
   const [showTargetPicker, setShowTargetPicker] = useState(false);
   const [archiveSource, setArchiveSource] = useState(false);
+  const [archiveSubsessions, setArchiveSubsessions] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [lastResult, setLastResult] = useState<{
     newAgentId: string;
@@ -84,6 +85,8 @@ export function OrchestratorHandoffCard({
     model: string;
     generation: number;
     usedFallbackSummary: boolean;
+    briefingMode: "auto" | "manual" | "reset";
+    archivedSubsessionsCount: number;
   } | null>(null);
 
   useEffect(() => {
@@ -101,9 +104,48 @@ export function OrchestratorHandoffCard({
     (agent) => agent.id === selectedAgentId,
   );
 
+  const applyHandoffSuccess = (
+    result: Awaited<ReturnType<typeof handoffOrchestrator>>,
+    autoOpen = false,
+  ) => {
+    setErrorMessage(null);
+    setLastResult({
+      newAgentId: result.newAgentId,
+      title: result.title,
+      provider: result.provider,
+      model: result.model,
+      generation: result.generation,
+      usedFallbackSummary: result.usedFallbackSummary,
+      briefingMode: result.briefingMode,
+      archivedSubsessionsCount: result.archivedSubsessionsCount,
+    });
+    setTaskInput("");
+    if (result.briefingMode === "manual") {
+      setCustomBriefing("");
+    }
+    void queryClient.invalidateQueries({ queryKey: agentsQueryKey });
+    void queryClient.invalidateQueries({ queryKey: ["teamForge", "dashboard"] });
+    toast.show(
+      result.briefingMode === "reset"
+        ? t("handoff.forceResetToast", {
+            title: result.title,
+            count: result.archivedSubsessionsCount,
+          })
+        : t("handoff.toastSuccess", {
+            title: result.title,
+            provider: result.provider,
+            model: result.model,
+          }),
+      { variant: "success" },
+    );
+    if (autoOpen && result.newAgentId && onOpenAgent) {
+      onOpenAgent(result.newAgentId);
+    }
+  };
+
   const handoffMutation = useMutation({
     mutationFn: () => {
-      if (!selectedAgentId) {
+      if (!selectedAgentId && briefingMode !== "reset") {
         throw new Error(t("handoff.errorSelectAgent"));
       }
       if (briefingMode === "manual" && customBriefing.trim().length === 0) {
@@ -111,45 +153,45 @@ export function OrchestratorHandoffCard({
       }
       return handoffOrchestrator({
         workspaceId,
-        sourceAgentId: selectedAgentId,
+        ...(selectedAgentId ? { sourceAgentId: selectedAgentId } : {}),
         ...(taskInput.trim() ? { task: taskInput.trim() } : {}),
         ...(targetProvider.trim() ? { provider: targetProvider.trim() } : {}),
         ...(targetModel.trim() ? { model: targetModel.trim() } : {}),
         briefingMode,
         ...(briefingMode === "manual" ? { customBriefing: customBriefing.trim() } : {}),
-        archiveSource,
+        archiveSource: briefingMode === "reset" ? true : archiveSource,
+        archiveSubsessions: briefingMode === "reset" ? archiveSubsessions : false,
       });
     },
-    onSuccess: (result) => {
-      setErrorMessage(null);
-      setLastResult({
-        newAgentId: result.newAgentId,
-        title: result.title,
-        provider: result.provider,
-        model: result.model,
-        generation: result.generation,
-        usedFallbackSummary: result.usedFallbackSummary,
-      });
-      setTaskInput("");
-      if (briefingMode === "manual") {
-        setCustomBriefing("");
-      }
-      void queryClient.invalidateQueries({ queryKey: agentsQueryKey });
-      toast.show(
-        t("handoff.toastSuccess", {
-          title: result.title,
-          provider: result.provider,
-          model: result.model,
-        }),
-        { variant: "success" },
-      );
-    },
+    onSuccess: (result) => applyHandoffSuccess(result, result.briefingMode === "reset"),
     onError: (error) => {
       const msg = error instanceof Error ? error.message : String(error);
       setErrorMessage(msg);
       toast.error(msg);
     },
   });
+
+  const forceResetMutation = useMutation({
+    mutationFn: () =>
+      handoffOrchestrator({
+        workspaceId,
+        ...(selectedAgentId ? { sourceAgentId: selectedAgentId } : {}),
+        ...(taskInput.trim() ? { task: taskInput.trim() } : {}),
+        ...(targetProvider.trim() ? { provider: targetProvider.trim() } : {}),
+        ...(targetModel.trim() ? { model: targetModel.trim() } : {}),
+        briefingMode: "reset",
+        archiveSource: true,
+        archiveSubsessions: true,
+      }),
+    onSuccess: (result) => applyHandoffSuccess(result, true),
+    onError: (error) => {
+      const msg = error instanceof Error ? error.message : String(error);
+      setErrorMessage(msg);
+      toast.error(msg);
+    },
+  });
+
+  const isBusy = handoffMutation.isPending || forceResetMutation.isPending;
 
   const handoffConfig = effectiveTeam?.handoff;
   const handoffEnabled = handoffConfig?.enabled ?? false;
@@ -174,6 +216,18 @@ export function OrchestratorHandoffCard({
             disabled={!onToggleHandoff || togglingHandoff}
             theme={theme}
             onValueChange={(nextEnabled) => onToggleHandoff?.(nextEnabled)}
+          />
+          <ActionButton
+            label={
+              forceResetMutation.isPending
+                ? t("handoff.forceResettingButton")
+                : t("handoff.forceResetButton")
+            }
+            variant="primary"
+            compact
+            disabled={isBusy}
+            theme={theme}
+            onPress={() => forceResetMutation.mutate()}
           />
           <ActionButton
             label={agentsQuery.isFetching ? t("common.refreshing") : t("common.refresh")}
@@ -245,11 +299,23 @@ export function OrchestratorHandoffCard({
               provider: lastResult.provider,
               model: lastResult.model,
               agentId: lastResult.newAgentId,
-              mode: lastResult.usedFallbackSummary
-                ? t("handoff.modeFallback")
-                : t("handoff.modeAiSummary"),
+              mode:
+                lastResult.briefingMode === "reset"
+                  ? t("handoff.modeReset")
+                  : lastResult.briefingMode === "manual"
+                    ? t("handoff.modeManual")
+                    : lastResult.usedFallbackSummary
+                      ? t("handoff.modeFallback")
+                      : t("handoff.modeAiSummary"),
             })}
           </Text>
+          {lastResult.briefingMode === "reset" ? (
+            <Text style={{ color: theme.colors.statusSuccess, fontSize: 11, fontWeight: "600" }}>
+              {t("handoff.resetCompletedDetail", {
+                count: lastResult.archivedSubsessionsCount,
+              })}
+            </Text>
+          ) : null}
         </View>
       ) : null}
 
@@ -349,12 +415,25 @@ export function OrchestratorHandoffCard({
               onPress={() => setBriefingMode("manual")}
             />
             <ActionButton
+              label={t("handoff.resetModeButton")}
+              variant={briefingMode === "reset" ? "primary" : "secondary"}
+              compact
+              theme={theme}
+              onPress={() => setBriefingMode("reset")}
+            />
+            <ActionButton
               label={showTargetPicker ? t("handoff.hideTargetModel") : t("handoff.targetModelLabel")}
               compact
               theme={theme}
               onPress={() => setShowTargetPicker((v) => !v)}
             />
           </View>
+
+          {briefingMode === "reset" ? (
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11.5 }}>
+              {t("handoff.resetModeHint")}
+            </Text>
+          ) : null}
 
           {showTargetPicker ? (
             <ProviderModelPicker
@@ -381,17 +460,7 @@ export function OrchestratorHandoffCard({
             </Text>
           )}
 
-          {briefingMode === "auto" ? (
-            <TextField
-              label={t("handoff.nextFocusLabel")}
-              value={taskInput}
-              placeholder={t("handoff.nextFocusPlaceholder")}
-              multiline
-              minHeight={56}
-              onChangeText={setTaskInput}
-              theme={theme}
-            />
-          ) : (
+          {briefingMode === "manual" ? (
             <TextField
               label={t("handoff.manualBriefingLabel")}
               value={customBriefing}
@@ -401,26 +470,65 @@ export function OrchestratorHandoffCard({
               onChangeText={setCustomBriefing}
               theme={theme}
             />
+          ) : (
+            <TextField
+              label={t("handoff.nextFocusLabel")}
+              value={taskInput}
+              placeholder={t("handoff.nextFocusPlaceholder")}
+              multiline
+              minHeight={56}
+              onChangeText={setTaskInput}
+              theme={theme}
+            />
           )}
 
-          <ToggleRow
-            title={t("handoff.archiveSourceTitle")}
-            description={t("handoff.archiveSourceHint")}
-            value={archiveSource}
-            onLabel={t("handoff.stateOn")}
-            offLabel={t("handoff.stateOff")}
-            theme={theme}
-            onValueChange={setArchiveSource}
-          />
-          <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>
+          {briefingMode === "reset" ? (
+            <ToggleRow
+              title={t("handoff.archiveSubsessionsTitle")}
+              description={t("handoff.archiveSubsessionsHint")}
+              value={archiveSubsessions}
+              onLabel={t("handoff.stateOn")}
+              offLabel={t("handoff.stateOff")}
+              theme={theme}
+              onValueChange={setArchiveSubsessions}
+            />
+          ) : (
+            <ToggleRow
+              title={t("handoff.archiveSourceTitle")}
+              description={t("handoff.archiveSourceHint")}
+              value={archiveSource}
+              onLabel={t("handoff.stateOn")}
+              offLabel={t("handoff.stateOff")}
+              theme={theme}
+              onValueChange={setArchiveSource}
+            />
+          )}
+          <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8, flexWrap: "wrap" }}>
+            {briefingMode !== "reset" ? (
+              <ActionButton
+                label={
+                  forceResetMutation.isPending
+                    ? t("handoff.forceResettingButton")
+                    : t("handoff.forceResetButton")
+                }
+                variant="secondary"
+                disabled={isBusy}
+                theme={theme}
+                onPress={() => forceResetMutation.mutate()}
+              />
+            ) : null}
             <ActionButton
               label={
                 handoffMutation.isPending
-                  ? t("handoff.executingButton")
-                  : t("handoff.handoffAction", { title: selectedAgent.title.slice(0, 28) })
+                  ? briefingMode === "reset"
+                    ? t("handoff.forceResettingButton")
+                    : t("handoff.executingButton")
+                  : briefingMode === "reset"
+                    ? t("handoff.forceResetButton")
+                    : t("handoff.handoffAction", { title: selectedAgent.title.slice(0, 28) })
               }
               variant="primary"
-              disabled={handoffMutation.isPending}
+              disabled={isBusy}
               theme={theme}
               onPress={() => handoffMutation.mutate()}
             />

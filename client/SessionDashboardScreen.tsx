@@ -1,6 +1,6 @@
 import { type PluginScreenProps, useRpc } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ScrollView, Text, View } from "react-native";
 import { handoffOrchestratorRpc } from "../shared/rpc";
 import { LanguagePickerBar } from "./LanguagePickerBar";
@@ -16,6 +16,7 @@ export function SessionDashboardScreen({
   const i18n = useTeamForgeI18n();
   const { t } = i18n;
   const toast = useToast();
+  const queryClient = useQueryClient();
   const handoffRpc = useRpc(handoffOrchestratorRpc);
 
   const compact = layout.compact;
@@ -24,7 +25,42 @@ export function SessionDashboardScreen({
     mutationFn: ({ agentId, workspaceId }: { agentId: string; workspaceId: string }) =>
       handoffRpc({ workspaceId, sourceAgentId: agentId }),
     onSuccess: (res) => {
-      toast.show(t("handoff.toastSuccess", { title: res.title }), { variant: "success" });
+      void queryClient.invalidateQueries({ queryKey: ["teamForge", "dashboard"] });
+      toast.show(
+        t("handoff.toastSuccess", {
+          title: res.title,
+          provider: res.provider,
+          model: res.model,
+        }),
+        { variant: "success" },
+      );
+      if (res.newAgentId && navigation?.openAgent) {
+        navigation.openAgent({ agentId: res.newAgentId });
+      }
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : String(err));
+    },
+  });
+
+  const forceResetMutation = useMutation({
+    mutationFn: ({ agentId, workspaceId }: { agentId: string | null; workspaceId: string }) =>
+      handoffRpc({
+        workspaceId,
+        ...(agentId ? { sourceAgentId: agentId } : {}),
+        briefingMode: "reset",
+        archiveSource: true,
+        archiveSubsessions: true,
+      }),
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({ queryKey: ["teamForge", "dashboard"] });
+      toast.show(
+        t("handoff.forceResetToast", {
+          title: res.title,
+          count: res.archivedSubsessionsCount,
+        }),
+        { variant: "success" },
+      );
       if (res.newAgentId && navigation?.openAgent) {
         navigation.openAgent({ agentId: res.newAgentId });
       }
@@ -85,12 +121,12 @@ export function SessionDashboardScreen({
         </View>
       </View>
 
-      {handoffMutation.error ? (
+      {handoffMutation.error || forceResetMutation.error ? (
         <ErrorBanner
           message={
-            handoffMutation.error instanceof Error
-              ? handoffMutation.error.message
-              : String(handoffMutation.error)
+            (handoffMutation.error ?? forceResetMutation.error) instanceof Error
+              ? ((handoffMutation.error ?? forceResetMutation.error) as Error).message
+              : String(handoffMutation.error ?? forceResetMutation.error)
           }
           theme={theme}
         />
@@ -112,6 +148,10 @@ export function SessionDashboardScreen({
         onRequestHandoff={(agentId, wsId) =>
           handoffMutation.mutate({ agentId, workspaceId: wsId })
         }
+        onRequestForceResetHandoff={(agentId, wsId) =>
+          forceResetMutation.mutate({ agentId, workspaceId: wsId })
+        }
+        forceResetting={forceResetMutation.isPending}
       />
     </ScrollView>
   );
