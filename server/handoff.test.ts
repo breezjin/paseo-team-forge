@@ -6,6 +6,7 @@ import {
   buildHandoffAgentMetadata,
   buildHandoffTitle,
   buildResetHandoffBriefing,
+  executeOrchestratorHandoff,
   formatTimelineForHandoff,
   HANDOFF_METADATA_KEYS,
   resolveHandoffEnabledForAgent,
@@ -324,5 +325,109 @@ describe("Orchestrator Handoff runtime helpers", () => {
     });
 
     expect(selected.sort()).toEqual(["sub-child-1", "sub-grandchild", "sub-stale-idle"]);
+  });
+
+  it("archives old team sessions BEFORE spawning a root orchestrator without parent linkage in reset mode", async () => {
+    const events: string[] = [];
+    let createPayload: Record<string, unknown> | undefined;
+
+    const providerSnapshot = {
+      providers: [
+        {
+          id: "pi",
+          label: "Pi",
+          available: true,
+          models: [{ id: "gemini-3-pro", label: "Gemini 3 Pro" }],
+        },
+      ],
+    };
+
+    const fakePaseo = {
+      providers: {
+        waitForReady: async () => providerSnapshot,
+        snapshot: async () => providerSnapshot,
+      },
+      agents: {
+        list: async () => ({
+          entries: [
+            {
+              agent: {
+                id: "orch-old",
+                workspaceId: "ws-1",
+                title: "Old Session",
+                provider: "pi",
+                model: "gemini-3-pro",
+                status: "idle",
+              },
+            },
+            {
+              agent: {
+                id: "sub-1",
+                workspaceId: "ws-1",
+                title: "[Engineer] Task",
+                provider: "pi",
+                model: "gemini-3-pro",
+                status: "idle",
+                labels: { "paseo.parent-agent-id": "orch-old" },
+              },
+            },
+          ],
+          pageInfo: { nextCursor: null },
+        }),
+        ref: (id: string) => ({
+          id,
+          current: () =>
+            id === "orch-old"
+              ? {
+                  id: "orch-old",
+                  title: "Old Session",
+                  provider: "pi",
+                  model: "gemini-3-pro",
+                  metadata: {},
+                }
+              : null,
+          refresh: async () => null,
+          archive: async () => {
+            events.push(`archive:${id}`);
+            return { archivedAt: "2026-12-14T00:00:00.000Z" };
+          },
+          timeline: { refetch: async () => ({ entries: [] }) },
+        }),
+      },
+      workspaces: {
+        ref: () => ({
+          agents: {
+            create: async (opts: Record<string, unknown>) => {
+              events.push("create:new");
+              createPayload = opts;
+              return { id: "orch-fresh" };
+            },
+          },
+        }),
+      },
+    };
+
+    const result = await executeOrchestratorHandoff({
+      paseo: fakePaseo as unknown as Parameters<typeof executeOrchestratorHandoff>[0]["paseo"],
+      workspaceId: "ws-1",
+      workspaceDir: "/tmp/ws-1",
+      sourceAgentId: "orch-old",
+      effectiveTeam: null,
+      briefingMode: "reset",
+      archiveSource: true,
+      archiveSubsessions: true,
+      preferredLanguage: "ko",
+    });
+
+    expect(result.newAgentId).toBe("orch-fresh");
+    expect(result.archivedSource).toBe(true);
+    expect(result.archivedSubsessionsCount).toBe(1);
+    // Must archive child subsession -> archive old source -> ONLY THEN create fresh root agent
+    expect(events).toEqual(["archive:sub-1", "archive:orch-old", "create:new"]);
+    // Fresh orchestrator must NOT be linked via Paseo's `parent` (which triggers archive cascade)
+    expect(createPayload?.parent).toBeUndefined();
+    expect(
+      (createPayload?.metadata as Record<string, unknown>)?.[HANDOFF_METADATA_KEYS.fromAgentId],
+    ).toBe("orch-old");
   });
 });

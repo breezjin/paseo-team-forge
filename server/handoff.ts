@@ -300,7 +300,7 @@ export function selectSubsessionsToArchiveForReset(
     workspaceId: string;
     workspaceDir?: string;
     sourceAgentId?: string | null;
-    newAgentId: string;
+    newAgentId?: string | null;
     getKnownParentId?: (agentId: string) => string | null;
   },
 ): string[] {
@@ -344,7 +344,7 @@ export function selectSubsessionsToArchiveForReset(
   for (const agent of workspaceAgents) {
     const id = readString(agent.id);
     if (!id) continue;
-    if (id === options.newAgentId || id === options.sourceAgentId) continue;
+    if ((options.newAgentId && id === options.newAgentId) || id === options.sourceAgentId) continue;
 
     const metadata =
       agent.metadata && typeof agent.metadata === "object"
@@ -389,7 +389,7 @@ async function archiveWorkspaceTeamSubsessions(options: {
   workspaceId: string;
   workspaceDir: string;
   sourceAgentId?: string | null;
-  newAgentId: string;
+  newAgentId?: string | null;
   getKnownParentId?: (agentId: string) => string | null;
 }): Promise<number> {
   const rawAgents: Record<string, unknown>[] = [];
@@ -819,6 +819,49 @@ export async function executeOrchestratorHandoff(
     }
   }
 
+  const shouldArchiveSource = options.archiveSource ?? mode === "reset";
+  const shouldArchiveSubsessions = options.archiveSubsessions ?? mode === "reset";
+
+  let archivedSource = false;
+  let archivedSubsessionsCount = 0;
+
+  const archivePreviousSessions = async (excludeAgentId?: string | null) => {
+    // Archive child/stale subsessions before archiving the parent source agent so
+    // Paseo's parent-cascade shutdown never races with individual subsession archives.
+    if (shouldArchiveSubsessions) {
+      archivedSubsessionsCount = await archiveWorkspaceTeamSubsessions({
+        paseo: options.paseo,
+        workspaceId: options.workspaceId,
+        workspaceDir: options.workspaceDir,
+        sourceAgentId,
+        newAgentId: excludeAgentId ?? null,
+        getKnownParentId: options.getKnownParentId,
+      }).catch((error) => {
+        console.warn("[team-forge] Failed to archive team subsessions during force reset:", error);
+        return 0;
+      });
+    }
+
+    if (shouldArchiveSource && sourceHandle) {
+      try {
+        await sourceHandle.archive();
+        archivedSource = true;
+      } catch (error) {
+        console.warn("[team-forge] Failed to archive source agent after handoff:", error);
+      }
+    }
+  };
+
+  // For Force Reset Handoff, archive previous team sessions BEFORE spawning the fresh
+  // root orchestrator so old RPC processes shut down cleanly first and Paseo's archive
+  // cascade can never terminate the newly created agent.
+  if (mode === "reset") {
+    await archivePreviousSessions(null);
+  }
+
+  // Create the fresh orchestrator as an independent root agent (no `parent` link).
+  // Handoff lineage is preserved via `metadata["teamForge.handoff.fromAgentId"]`, avoiding
+  // Paseo's parent-archive cascade that otherwise kills a newly spawned handoff process.
   const workspaceHandle = options.paseo.workspaces.ref(options.workspaceId);
   const newAgent = await workspaceHandle.agents.create({
     title,
@@ -826,36 +869,11 @@ export async function executeOrchestratorHandoff(
       provider: `${selection.provider}/${selection.model}`,
     },
     prompt: briefing,
-    ...(sourceAgentId ? { parent: sourceAgentId } : {}),
     metadata,
   });
 
-  const shouldArchiveSource = options.archiveSource ?? mode === "reset";
-  const shouldArchiveSubsessions = options.archiveSubsessions ?? mode === "reset";
-
-  let archivedSource = false;
-  if (shouldArchiveSource && sourceHandle) {
-    try {
-      await sourceHandle.archive();
-      archivedSource = true;
-    } catch (error) {
-      console.warn("[team-forge] Failed to archive source agent after handoff:", error);
-    }
-  }
-
-  let archivedSubsessionsCount = 0;
-  if (shouldArchiveSubsessions) {
-    archivedSubsessionsCount = await archiveWorkspaceTeamSubsessions({
-      paseo: options.paseo,
-      workspaceId: options.workspaceId,
-      workspaceDir: options.workspaceDir,
-      sourceAgentId,
-      newAgentId: newAgent.id,
-      getKnownParentId: options.getKnownParentId,
-    }).catch((error) => {
-      console.warn("[team-forge] Failed to archive team subsessions during force reset:", error);
-      return 0;
-    });
+  if (mode !== "reset") {
+    await archivePreviousSessions(newAgent.id);
   }
 
   return {
@@ -967,7 +985,6 @@ export function createHandoffAgentTool(options: {
           provider: `${selection.provider}/${selection.model}`,
         },
         prompt: args.briefing,
-        parent: context.agent.id,
         metadata,
       });
 

@@ -3,8 +3,8 @@ import type { CleanupSubsessionCandidate, CleanupSubsessionsResult } from "../sh
 import type { ResolvedAutoCleanupSettings } from "../shared/settings";
 import { HANDOFF_METADATA_KEYS } from "./handoff";
 
-const MAX_LIST_PAGES = 4;
-const LIST_PAGE_LIMIT = 250;
+const MAX_LIST_PAGES = 5;
+const LIST_PAGE_LIMIT = 200;
 const DEFAULT_MAX_BATCH_SIZE = 50;
 const MAX_PREVIEW_CANDIDATES = 30;
 
