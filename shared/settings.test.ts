@@ -5,8 +5,11 @@ import {
   DEFAULT_AUTO_CLEANUP_ENABLED,
   DEFAULT_AUTO_CLEANUP_INTERVAL_MINUTES,
   DEFAULT_AUTO_CLEANUP_KEEP_RECENT,
+  DEFAULT_INJECT_TOKEN_EFFICIENCY_PROTOCOL,
+  DEFAULT_REFERENCE_FILES_MODE,
   DEFAULT_SUBSESSION_FINISHED_TTL_MINUTES,
   DEFAULT_TEAM_FORGE_SETTINGS,
+  DEFAULT_TOKEN_EFFICIENCY_MODE,
   LOCALE_BY_CODE,
   LOCALE_CATALOG,
   SUPPORTED_LOCALES,
@@ -15,6 +18,7 @@ import {
   resolveAutoCleanupSettings,
   resolvePromptLocale,
   resolveSubsessionFinishedTtlMs,
+  resolveTokenEfficiencySettings,
   resolveUiLocale,
 } from "./settings";
 
@@ -59,12 +63,50 @@ describe("shared/settings", () => {
       {
         uiLanguage: "ko",
         promptLanguage: "ja",
+        tokenEfficiencyMode: DEFAULT_TOKEN_EFFICIENCY_MODE,
+        referenceFilesMode: DEFAULT_REFERENCE_FILES_MODE,
+        injectTokenEfficiencyProtocol: DEFAULT_INJECT_TOKEN_EFFICIENCY_PROTOCOL,
         subsessionFinishedTtlMinutes: DEFAULT_SUBSESSION_FINISHED_TTL_MINUTES,
         autoCleanupSubsessions: DEFAULT_AUTO_CLEANUP_ENABLED,
         autoCleanupAgeHours: DEFAULT_AUTO_CLEANUP_AGE_HOURS,
         autoCleanupIntervalMinutes: DEFAULT_AUTO_CLEANUP_INTERVAL_MINUTES,
         autoCleanupKeepRecentPerWorkspace: DEFAULT_AUTO_CLEANUP_KEEP_RECENT,
       },
+    );
+    assert.deepEqual(resolveTokenEfficiencySettings(null), {
+      mode: "balanced",
+      rosterDetail: "summary",
+      referenceFilesMode: "inline",
+      referenceFilesPreference: "auto",
+      injectExecutionProtocol: true,
+    });
+    assert.deepEqual(
+      resolveTokenEfficiencySettings({ tokenEfficiencyMode: "compact", referenceFilesMode: "auto" }),
+      {
+        mode: "compact",
+        rosterDetail: "compact-table",
+        referenceFilesMode: "pointer",
+        referenceFilesPreference: "auto",
+        injectExecutionProtocol: true,
+      },
+    );
+    assert.deepEqual(
+      resolveTokenEfficiencySettings({
+        tokenEfficiencyMode: "full",
+        referenceFilesMode: "pointer",
+        injectTokenEfficiencyProtocol: false,
+      }),
+      {
+        mode: "full",
+        rosterDetail: "full",
+        referenceFilesMode: "pointer",
+        referenceFilesPreference: "pointer",
+        injectExecutionProtocol: false,
+      },
+    );
+    assert.equal(
+      TeamForgeSettingsSchema.safeParse({ tokenEfficiencyMode: "turbo" }).success,
+      false,
     );
     const resolvedCleanup = resolveAutoCleanupSettings({
       autoCleanupSubsessions: true,

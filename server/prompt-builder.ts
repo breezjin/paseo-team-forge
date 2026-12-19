@@ -7,7 +7,13 @@ import type {
   LoadedDomainFile,
   MemberSource,
 } from "../shared/schema";
-import { LOCALE_BY_CODE, type SupportedLocale } from "../shared/settings";
+import {
+  LOCALE_BY_CODE,
+  resolveTokenEfficiencySettings,
+  type ResolvedTokenEfficiencySettings,
+  type SupportedLocale,
+  type TokenEfficiencyMode,
+} from "../shared/settings";
 
 const DEFAULT_MAX_FILE_BYTES = 64 * 1024;
 
@@ -104,6 +110,118 @@ function escapeTableCell(value: string): string {
   return value.replaceAll("|", "\\|").replaceAll("\n", " ");
 }
 
+function cleanInlineMarkdown(text: string): string {
+  return text
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/^\s*[-*•]\s+/gm, "")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function truncateAtBoundary(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const slice = text.slice(0, Math.max(1, maxChars - 1));
+  const lastBreak = Math.max(slice.lastIndexOf(" "), slice.lastIndexOf(","), slice.lastIndexOf(";"));
+  const cut = lastBreak >= Math.floor(maxChars * 0.6) ? slice.slice(0, lastBreak) : slice;
+  return `${cut.trimEnd()}…`;
+}
+
+/**
+ * Extracts a compact, deterministic routing summary (primary mission + owned file/domain scope)
+ * from a specialist's full prompt so the orchestrator can route accurately without duplicating
+ * thousands of tokens of detailed specialist instructions that Team Forge already auto-injects
+ * into each subagent on open.
+ */
+export function extractMemberRoutingSummary(prompt: string, maxChars = 220): string {
+  const trimmed = prompt.trim();
+  if (!trimmed) return "";
+
+  const singleLine = cleanInlineMarkdown(trimmed);
+  if (singleLine.length <= maxChars) {
+    return singleLine;
+  }
+
+  const lines = trimmed.split(/\r?\n/);
+  const sectionBuckets = new Map<string, string[]>();
+  let currentHeading = "__intro__";
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const headingMatch = line.match(/^#{1,6}\s+(.+)$/);
+    if (headingMatch) {
+      currentHeading = headingMatch[1].trim().toLowerCase();
+      continue;
+    }
+    const bucket = sectionBuckets.get(currentHeading) ?? [];
+    bucket.push(line);
+    sectionBuckets.set(currentHeading, bucket);
+  }
+
+  const pickSection = (pattern: RegExp): string | null => {
+    for (const [heading, items] of sectionBuckets.entries()) {
+      if (!pattern.test(heading)) continue;
+      const joined = cleanInlineMarkdown(items.slice(0, 3).join("; "));
+      if (joined) return joined;
+    }
+    return null;
+  };
+
+  const mission =
+    pickSection(/^(role|mission|purpose|responsibility|responsibilities|summary|역할|미션|핵심)/i) ??
+    cleanInlineMarkdown((sectionBuckets.get("__intro__") ?? []).slice(0, 2).join(" ")) ??
+    "";
+  const scope = pickSection(
+    /(owned\s*scope|scope|ownership|boundaries|files|paths|담당\s*범위|소유\s*범위|범위)/i,
+  );
+
+  let combined = "";
+  if (mission && scope) {
+    const missionBudget = Math.max(60, Math.floor(maxChars * 0.56));
+    const scopeBudget = Math.max(40, maxChars - missionBudget - 10);
+    combined = `${truncateAtBoundary(mission, missionBudget)} | Scope: ${truncateAtBoundary(scope, scopeBudget)}`;
+  } else if (mission) {
+    combined = mission;
+  } else if (scope) {
+    combined = `Scope: ${scope}`;
+  } else {
+    combined = singleLine;
+  }
+
+  return truncateAtBoundary(combined, maxChars);
+}
+
+/**
+ * Estimates prompt token count without external tokenizer dependencies.
+ * Weights ASCII/code (~4 chars/token) separately from CJK/Hangul/non-ASCII (~1.8 chars/token)
+ * so multilingual Korean/Japanese/Chinese prompts get realistic estimates.
+ */
+export function estimatePromptTokens(text: string): number {
+  if (!text) return 0;
+  let asciiCount = 0;
+  let nonAsciiCount = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) <= 0x7f) {
+      asciiCount += 1;
+    } else {
+      nonAsciiCount += 1;
+    }
+  }
+  return Math.max(1, Math.ceil(asciiCount / 4 + nonAsciiCount / 1.8));
+}
+
+export interface PromptTokenMetrics {
+  mode: TokenEfficiencyMode;
+  chars: number;
+  estimatedTokens: number;
+  fullBaselineChars: number;
+  fullBaselineTokens: number;
+  savedTokens: number;
+  savedPercent: number;
+}
+
 function formatCodeFence(content: string): string {
   // Choose a fence longer than any backtick run inside the file content.
   const matches = content.match(/`+/g);
@@ -129,6 +247,33 @@ function buildRosterTable(members: readonly EffectiveMember[]): string {
   return [...header, ...rows].join("\n");
 }
 
+function buildCompactRosterTable(members: readonly EffectiveMember[]): string {
+  if (members.length === 0) {
+    return "_No team members configured._";
+  }
+
+  const header = [
+    "| ID | Role | Source | Provider / Model | Focus / Scope |",
+    "| --- | --- | --- | --- | --- |",
+  ];
+  const rows = members.map((member) => {
+    const summary = extractMemberRoutingSummary(member.prompt, 130) || "—";
+    return `| \`${escapeTableCell(member.id)}\` | ${escapeTableCell(member.role)} | ${formatSourceLabel(member.source)} | \`${escapeTableCell(member.provider)}/${escapeTableCell(member.model)}\` | ${escapeTableCell(summary)} |`;
+  });
+
+  return [...header, ...rows].join("\n");
+}
+
+function buildMemberRoutingSummaries(members: readonly EffectiveMember[]): string {
+  return members
+    .map((member) => {
+      const summary = extractMemberRoutingSummary(member.prompt, 220);
+      const body = summary.length > 0 ? `: ${summary}` : "";
+      return `- **${member.role}** (\`${member.id}\`, \`${member.provider}/${member.model}\`)${body}`;
+    })
+    .join("\n");
+}
+
 function buildMemberSpecs(members: readonly EffectiveMember[]): string {
   return members
     .map((member, index) => {
@@ -146,6 +291,32 @@ function buildMemberSpecs(members: readonly EffectiveMember[]): string {
       return lines.join("\n");
     })
     .join("\n\n");
+}
+
+function buildOrchestratorEfficiencyMarkdown(): string {
+  return [
+    "## Token-Efficient Execution Protocol (Zero-Loss)",
+    "",
+    "- **Direct small tasks:** Handle 1–2 file reads, quick lookups, or trivial edits yourself instead of spawning a subagent.",
+    "- **Lean delegation briefs:** Never paste full specialist prompts or entire files into `create_agent` prompts—Team Forge auto-injects each specialist's full prompt on open. Pass only objective, target `file:line`/paths, constraints, and acceptance criteria.",
+    "- **Batch & avoid redundant reads:** Run independent read-only checks or independent specialist delegations in parallel, and do not re-read files already verified in this turn.",
+    "- **Compact synthesis:** Keep progress updates and final summaries concise and evidence-backed (changed paths, commands run, pass/fail counts) without repeating unchanged context.",
+  ].join("\n");
+}
+
+function buildSubagentEfficiencyMarkdown(): string {
+  return [
+    "## Token-Efficient Execution Protocol (Zero-Loss)",
+    "",
+    "- **Selective reads:** Locate symbols with search/grep first and read only relevant line ranges rather than dumping entire large files.",
+    "- **Scoped execution:** Stay strictly inside your delegated objective and owned boundaries; skip narrating routine tool steps or re-explaining unchanged code.",
+    "- **Targeted verification & compact report:** Run only verification commands relevant to your changes, then return a dense report: conclusion, changed `file:line` list, key findings/diffs, pass/fail verification results, and blockers.",
+  ].join("\n");
+}
+
+function formatFileSizeKb(content: string): string {
+  const bytes = Buffer.byteLength(content, "utf8");
+  return `${Math.max(0.1, bytes / 1024).toFixed(1)} KB`;
 }
 
 /**
@@ -288,22 +459,31 @@ export function buildSubagentPrompt(
   }
 
   if (sections.length === 0) return null;
+
+  const efficiency = options?.tokenEfficiency ?? resolveTokenEfficiencySettings(null);
+  if (efficiency.injectExecutionProtocol) {
+    sections.push(buildSubagentEfficiencyMarkdown());
+  }
+
   return sections.join("\n\n");
 }
 
 /**
  * Pure renderer: converts a merged EffectiveTeam into an orchestrator Markdown
  * system prompt containing orchestrator instructions, project domain context,
- * loaded workspace reference files, and the full team roster.
+ * workspace reference files (inlined or on-demand pointers), and the team roster
+ * formatted according to the configured token-efficiency preset.
  */
 export interface BuildOrchestratorPromptOptions {
   preferredLanguage?: SupportedLocale;
+  tokenEfficiency?: ResolvedTokenEfficiencySettings;
 }
 
 export function buildOrchestratorPrompt(
   team: EffectiveTeam,
   options?: BuildOrchestratorPromptOptions,
 ): string {
+  const efficiency = options?.tokenEfficiency ?? resolveTokenEfficiencySettings(null);
   const sections: string[] = [];
 
   sections.push(
@@ -337,25 +517,69 @@ export function buildOrchestratorPrompt(
   }
 
   if (team.domainContext.loadedFiles.length > 0) {
-    const fileBlocks = team.domainContext.loadedFiles.map((file) => {
-      const note = file.truncated ? " _(truncated)_" : "";
-      return [`#### \`${file.path}\`${note}`, "", formatCodeFence(file.content)].join("\n");
-    });
-    domainSubsections.push(["### Reference Files", "", ...fileBlocks].join("\n"));
+    if (efficiency.referenceFilesMode === "pointer") {
+      const pointerLines = team.domainContext.loadedFiles.map((file) => {
+        const sizeLabel = formatFileSizeKb(file.content);
+        const note = file.truncated ? ", truncated" : "";
+        return `- \`${file.path}\` (~${sizeLabel}${note})`;
+      });
+      domainSubsections.push(
+        [
+          "### Reference Files (On-Demand — Read When Needed)",
+          "",
+          "Read these workspace files directly only when relevant to the current task to avoid unnecessary token load:",
+          ...pointerLines,
+        ].join("\n"),
+      );
+    } else {
+      const fileBlocks = team.domainContext.loadedFiles.map((file) => {
+        const note = file.truncated ? " _(truncated)_" : "";
+        return [`#### \`${file.path}\`${note}`, "", formatCodeFence(file.content)].join("\n");
+      });
+      domainSubsections.push(["### Reference Files", "", ...fileBlocks].join("\n"));
+    }
   }
 
   if (domainSubsections.length > 0) {
     sections.push(["## Project Domain Context", "", ...domainSubsections].join("\n\n"));
   }
 
-  const rosterParts = ["## Team Roster", "", buildRosterTable(team.members)];
-  if (team.members.length > 0) {
-    rosterParts.push("", "### Member Specifications", "", buildMemberSpecs(team.members));
+  if (efficiency.rosterDetail === "compact-table") {
+    const rosterParts = ["## Team Roster", "", buildCompactRosterTable(team.members)];
+    if (team.members.length > 0) {
+      rosterParts.push(
+        "",
+        "> _Full specialist instructions are auto-injected by Team Forge when each subagent opens via `create_agent`. Do not paste full role prompts into delegation briefs._",
+      );
+    }
+    sections.push(rosterParts.join("\n"));
+  } else if (efficiency.rosterDetail === "summary") {
+    const rosterParts = ["## Team Roster", "", buildRosterTable(team.members)];
+    if (team.members.length > 0) {
+      rosterParts.push(
+        "",
+        "### Specialist Routing Summaries",
+        "",
+        "> _Full specialist instructions are auto-injected by Team Forge when each subagent opens via `create_agent`. Do not duplicate role prompts in task briefs._",
+        "",
+        buildMemberRoutingSummaries(team.members),
+      );
+    }
+    sections.push(rosterParts.join("\n"));
+  } else {
+    const rosterParts = ["## Team Roster", "", buildRosterTable(team.members)];
+    if (team.members.length > 0) {
+      rosterParts.push("", "### Member Specifications", "", buildMemberSpecs(team.members));
+    }
+    sections.push(rosterParts.join("\n"));
   }
-  sections.push(rosterParts.join("\n"));
 
   if (team.members.length > 0) {
     sections.push(buildDelegationProtocolMarkdown(options?.preferredLanguage));
+  }
+
+  if (efficiency.injectExecutionProtocol) {
+    sections.push(buildOrchestratorEfficiencyMarkdown());
   }
 
   if (team.handoff.enabled) {
@@ -368,4 +592,49 @@ export function buildOrchestratorPrompt(
   }
 
   return sections.join("\n\n");
+}
+
+/**
+ * Computes estimated token usage and savings compared to the legacy "full"
+ * baseline (full member specs + inline reference files + no efficiency preset).
+ */
+export function buildPromptTokenMetrics(
+  team: EffectiveTeam,
+  renderedPrompt: string,
+  options?: BuildOrchestratorPromptOptions,
+): PromptTokenMetrics {
+  const efficiency = options?.tokenEfficiency ?? resolveTokenEfficiencySettings(null);
+  const fullBaselinePrompt =
+    efficiency.mode === "full" &&
+    efficiency.referenceFilesMode === "inline" &&
+    !efficiency.injectExecutionProtocol
+      ? renderedPrompt
+      : buildOrchestratorPrompt(team, {
+          preferredLanguage: options?.preferredLanguage,
+          tokenEfficiency: {
+            mode: "full",
+            rosterDetail: "full",
+            referenceFilesMode: "inline",
+            referenceFilesPreference: "inline",
+            injectExecutionProtocol: false,
+          },
+        });
+
+  const chars = renderedPrompt.length;
+  const estimatedTokens = estimatePromptTokens(renderedPrompt);
+  const fullBaselineChars = fullBaselinePrompt.length;
+  const fullBaselineTokens = estimatePromptTokens(fullBaselinePrompt);
+  const savedTokens = Math.max(0, fullBaselineTokens - estimatedTokens);
+  const savedPercent =
+    fullBaselineTokens > 0 ? Math.max(0, Math.round((savedTokens / fullBaselineTokens) * 100)) : 0;
+
+  return {
+    mode: efficiency.mode,
+    chars,
+    estimatedTokens,
+    fullBaselineChars,
+    fullBaselineTokens,
+    savedTokens,
+    savedPercent,
+  };
 }

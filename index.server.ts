@@ -57,8 +57,10 @@ import {
   resolveAutoCleanupSettings,
   resolvePromptLocale,
   resolveSubsessionFinishedTtlMs,
+  resolveTokenEfficiencySettings,
   teamForgeSettings,
   type ResolvedAutoCleanupSettings,
+  type ResolvedTokenEfficiencySettings,
   type SupportedLocale,
 } from "./shared/settings";
 
@@ -163,6 +165,18 @@ export default function contribute(server: PluginServerContext) {
       // Fallback to safe disabled defaults if settings are unreadable
     }
     return resolveAutoCleanupSettings(null);
+  };
+
+  const readTokenEfficiencySettings = async (): Promise<ResolvedTokenEfficiencySettings> => {
+    try {
+      const state = await preferences.read();
+      if (state.status === "ready") {
+        return resolveTokenEfficiencySettings(state.values);
+      }
+    } catch {
+      // Fallback to balanced zero-loss defaults if settings are unreadable
+    }
+    return resolveTokenEfficiencySettings(null);
   };
 
   const subsessionCleaner = new SubsessionAutoCleaner({
@@ -349,16 +363,20 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(getWorkspaceTeamRpc, async ({ workspaceId }, context) => {
     await ensureCatalogSeeded(context.paseo);
-    const [workspaceDir, preferredLanguage] = await Promise.all([
+    const [workspaceDir, preferredLanguage, tokenEfficiency] = await Promise.all([
       resolveWorkspaceDirectory(workspaceId, context),
       readPreferredPromptLocale(),
+      readTokenEfficiencySettings(),
     ]);
     await ensureInitialWorkspaceTeamApplied({
       workspaceId,
       workspaceDir,
       paseo: context.paseo,
     });
-    const resolved = await resolveWorkspaceTeam(workspaceDir, undefined, { preferredLanguage });
+    const resolved = await resolveWorkspaceTeam(workspaceDir, undefined, {
+      preferredLanguage,
+      tokenEfficiency,
+    });
     return {
       workspaceId,
       workspaceDir: resolved.workspaceDir,
@@ -366,20 +384,25 @@ export default function contribute(server: PluginServerContext) {
       overlay: resolved.overlay,
       effectiveTeam: resolved.effectiveTeam,
       promptMarkdown: resolved.promptMarkdown,
+      promptMetrics: resolved.promptMetrics,
       warnings: resolved.warnings,
     };
   });
 
   server.handle(saveWorkspaceOverlayRpc, async ({ workspaceId, overlay }, context) => {
     await ensureCatalogSeeded(context.paseo);
-    const [workspaceDir, preferredLanguage] = await Promise.all([
+    const [workspaceDir, preferredLanguage, tokenEfficiency] = await Promise.all([
       resolveWorkspaceDirectory(workspaceId, context),
       readPreferredPromptLocale(),
+      readTokenEfficiencySettings(),
     ]);
     markWorkspaceInitialTeamApplied(workspaceId, context.paseo);
     await saveProjectOverlay(workspaceDir, overlay);
     sessionTracker.notifyRefresh(workspaceId);
-    const resolved = await resolveWorkspaceTeam(workspaceDir, undefined, { preferredLanguage });
+    const resolved = await resolveWorkspaceTeam(workspaceDir, undefined, {
+      preferredLanguage,
+      tokenEfficiency,
+    });
     return {
       workspaceId,
       workspaceDir: resolved.workspaceDir,
@@ -387,6 +410,7 @@ export default function contribute(server: PluginServerContext) {
       overlay: resolved.overlay,
       effectiveTeam: resolved.effectiveTeam,
       promptMarkdown: resolved.promptMarkdown,
+      promptMetrics: resolved.promptMetrics,
       warnings: resolved.warnings,
     };
   });
@@ -452,11 +476,15 @@ export default function contribute(server: PluginServerContext) {
     ) => {
       subsessionCleaner.attach(context.paseo);
       await ensureCatalogSeeded(context.paseo);
-      const [workspaceDir, preferredLanguage] = await Promise.all([
+      const [workspaceDir, preferredLanguage, tokenEfficiency] = await Promise.all([
         resolveWorkspaceDirectory(workspaceId, context),
         readPreferredPromptLocale(),
+        readTokenEfficiencySettings(),
       ]);
-      const resolved = await resolveWorkspaceTeam(workspaceDir, undefined, { preferredLanguage });
+      const resolved = await resolveWorkspaceTeam(workspaceDir, undefined, {
+        preferredLanguage,
+        tokenEfficiency,
+      });
 
       const result = await executeOrchestratorHandoff({
         paseo: context.paseo,
@@ -603,8 +631,14 @@ export default function contribute(server: PluginServerContext) {
         workspaceDir: request.cwd,
         paseo,
       });
-      const preferredLanguage = await readPreferredPromptLocale();
-      const resolved = await resolveWorkspaceTeam(request.cwd, undefined, { preferredLanguage });
+      const [preferredLanguage, tokenEfficiency] = await Promise.all([
+        readPreferredPromptLocale(),
+        readTokenEfficiencySettings(),
+      ]);
+      const resolved = await resolveWorkspaceTeam(request.cwd, undefined, {
+        preferredLanguage,
+        tokenEfficiency,
+      });
       const disablePromptInjection =
         request.metadata?.[HANDOFF_METADATA_KEYS.disablePromptInjection] === true;
 
@@ -658,6 +692,7 @@ export default function contribute(server: PluginServerContext) {
           : null;
         const subagentPrompt = buildSubagentPrompt(resolved.effectiveTeam, matchedMember, {
           preferredLanguage,
+          tokenEfficiency,
         });
         if (!subagentPrompt) {
           return;

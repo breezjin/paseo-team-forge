@@ -10,6 +10,7 @@ import {
   ProjectOverlaySchema,
   TeamIdSchema,
 } from "./schema";
+import { TOKEN_EFFICIENCY_MODES } from "./settings";
 
 export const ProviderModelOptionSchema = z.object({
   id: z.string().min(1),
@@ -47,6 +48,17 @@ export const WorkspaceAgentSummarySchema = z.object({
 });
 export type WorkspaceAgentSummary = z.infer<typeof WorkspaceAgentSummarySchema>;
 
+export const PromptMetricsSchema = z.object({
+  mode: z.enum(TOKEN_EFFICIENCY_MODES),
+  chars: z.number().int().nonnegative(),
+  estimatedTokens: z.number().int().nonnegative(),
+  fullBaselineChars: z.number().int().nonnegative(),
+  fullBaselineTokens: z.number().int().nonnegative(),
+  savedTokens: z.number().int().nonnegative(),
+  savedPercent: z.number().int().min(0).max(100),
+});
+export type PromptMetrics = z.infer<typeof PromptMetricsSchema>;
+
 export const WorkspaceTeamStateSchema = z.object({
   workspaceId: z.string(),
   workspaceDir: z.string(),
@@ -54,6 +66,7 @@ export const WorkspaceTeamStateSchema = z.object({
   overlay: ProjectOverlaySchema.nullable(),
   effectiveTeam: EffectiveTeamSchema.nullable(),
   promptMarkdown: z.string().nullable(),
+  promptMetrics: PromptMetricsSchema.nullable().optional(),
   warnings: z.array(z.string()),
 });
 export type WorkspaceTeamState = z.infer<typeof WorkspaceTeamStateSchema>;

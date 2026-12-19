@@ -289,8 +289,23 @@ export function WorkspaceTeamPanel({
   });
 
   const workspaceQueryKey = useMemo(
-    () => ["teamForge", "workspace", workspaceId] as const,
-    [workspaceId],
+    () =>
+      [
+        "teamForge",
+        "workspace",
+        workspaceId,
+        i18n.effectivePromptLocale,
+        i18n.tokenEfficiency.mode,
+        i18n.tokenEfficiency.referenceFilesMode,
+        i18n.tokenEfficiency.injectExecutionProtocol,
+      ] as const,
+    [
+      workspaceId,
+      i18n.effectivePromptLocale,
+      i18n.tokenEfficiency.mode,
+      i18n.tokenEfficiency.referenceFilesMode,
+      i18n.tokenEfficiency.injectExecutionProtocol,
+    ],
   );
 
   const globalTeamsQuery = useQuery({
@@ -1136,6 +1151,37 @@ export function WorkspaceTeamPanel({
                   }
                   theme={theme}
                 >
+                  {wsData.promptMetrics ? (
+                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+                      <SourceBadge
+                        label={
+                          wsData.promptMetrics.mode === "compact"
+                            ? t("settings.tokenModeCompact")
+                            : wsData.promptMetrics.mode === "full"
+                              ? t("settings.tokenModeFull")
+                              : t("settings.tokenModeBalanced")
+                        }
+                        variant={wsData.promptMetrics.mode === "full" ? "neutral" : "accent"}
+                        theme={theme}
+                      />
+                      <SourceBadge
+                        label={t("workspace.promptTokensBadge", {
+                          tokens: wsData.promptMetrics.estimatedTokens.toLocaleString(),
+                        })}
+                        variant="neutral"
+                        theme={theme}
+                      />
+                      {wsData.promptMetrics.savedPercent > 0 ? (
+                        <SourceBadge
+                          label={t("workspace.promptSavedBadge", {
+                            percent: wsData.promptMetrics.savedPercent,
+                          })}
+                          variant="good"
+                          theme={theme}
+                        />
+                      ) : null}
+                    </View>
+                  ) : null}
                   {showPromptPreview ? (
                     <View
                       style={{

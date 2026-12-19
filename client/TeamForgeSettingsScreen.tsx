@@ -8,10 +8,21 @@ import {
   AUTO_CLEANUP_KEEP_RECENT_PRESETS,
   LOCALE_BY_CODE,
   LOCALE_CATALOG,
+  REFERENCE_FILES_MODES,
   SUBSESSION_FINISHED_TTL_PRESETS,
+  TOKEN_EFFICIENCY_MODES,
+  type ReferenceFilesMode,
+  type TokenEfficiencyMode,
 } from "../shared/settings";
 import { useTeamForgeI18n } from "./i18n";
-import { ActionButton, ErrorBanner, SectionCard, SourceBadge, ToggleSwitch } from "./ui-parts";
+import {
+  ActionButton,
+  ErrorBanner,
+  SectionCard,
+  SourceBadge,
+  ToggleRow,
+  ToggleSwitch,
+} from "./ui-parts";
 
 export function TeamForgeSettingsScreen({ theme }: PluginSurfaceProps) {
   const i18n = useTeamForgeI18n();
@@ -44,6 +55,21 @@ export function TeamForgeSettingsScreen({ theme }: PluginSurfaceProps) {
   const formatKeepCountLabel = (count: number): string => {
     if (count <= 0) return i18n.t("settings.autoCleanupKeepNone");
     return i18n.t("settings.autoCleanupKeepCount", { count });
+  };
+  const formatTokenModeLabel = (mode: TokenEfficiencyMode): string => {
+    if (mode === "compact") return i18n.t("settings.tokenModeCompact");
+    if (mode === "full") return i18n.t("settings.tokenModeFull");
+    return i18n.t("settings.tokenModeBalanced");
+  };
+  const formatTokenModeDesc = (mode: TokenEfficiencyMode): string => {
+    if (mode === "compact") return i18n.t("settings.tokenModeCompactDesc");
+    if (mode === "full") return i18n.t("settings.tokenModeFullDesc");
+    return i18n.t("settings.tokenModeBalancedDesc");
+  };
+  const formatRefFilesModeLabel = (mode: ReferenceFilesMode): string => {
+    if (mode === "inline") return i18n.t("settings.refFilesInline");
+    if (mode === "pointer") return i18n.t("settings.refFilesPointer");
+    return i18n.t("settings.refFilesAuto");
   };
 
   const executeManualCleanup = async (dryRun: boolean) => {
@@ -180,6 +206,78 @@ export function TeamForgeSettingsScreen({ theme }: PluginSurfaceProps) {
             />
           ))}
         </View>
+      </SectionCard>
+
+      <SectionCard
+        title={i18n.t("settings.tokenEfficiencyTitle")}
+        subtitle={i18n.t("settings.tokenEfficiencySubtitle")}
+        trailing={
+          <SourceBadge
+            label={formatTokenModeLabel(i18n.tokenEfficiency.mode)}
+            variant={i18n.tokenEfficiency.mode === "full" ? "neutral" : "good"}
+            theme={theme}
+          />
+        }
+        theme={theme}
+      >
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+          {TOKEN_EFFICIENCY_MODES.map((mode) => (
+            <ActionButton
+              key={mode}
+              label={formatTokenModeLabel(mode)}
+              variant={i18n.tokenEfficiency.mode === mode ? "primary" : "secondary"}
+              compact
+              disabled={i18n.saving || i18n.settingsStatus !== "ready"}
+              theme={theme}
+              onPress={async () => {
+                const ok = await i18n.setTokenEfficiencyMode(mode);
+                if (ok) setNotice(i18n.t("settings.savedBanner"));
+              }}
+            />
+          ))}
+        </View>
+
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 17 }}>
+          {formatTokenModeDesc(i18n.tokenEfficiency.mode)}
+        </Text>
+
+        <View style={{ gap: 6 }}>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>
+            {i18n.t("settings.refFilesModeLabel")}
+          </Text>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+            {REFERENCE_FILES_MODES.map((mode) => (
+              <ActionButton
+                key={mode}
+                label={formatRefFilesModeLabel(mode)}
+                variant={
+                  i18n.tokenEfficiency.referenceFilesPreference === mode ? "primary" : "secondary"
+                }
+                compact
+                disabled={i18n.saving || i18n.settingsStatus !== "ready"}
+                theme={theme}
+                onPress={async () => {
+                  const ok = await i18n.setReferenceFilesMode(mode);
+                  if (ok) setNotice(i18n.t("settings.savedBanner"));
+                }}
+              />
+            ))}
+          </View>
+        </View>
+
+        <ToggleRow
+          title={i18n.t("settings.efficiencyProtocolLabel")}
+          description={i18n.t("settings.efficiencyProtocolHint")}
+          value={i18n.tokenEfficiency.injectExecutionProtocol}
+          onLabel={i18n.t("settings.autoCleanupOn")}
+          offLabel={i18n.t("settings.autoCleanupOff")}
+          disabled={i18n.saving || i18n.settingsStatus !== "ready"}
+          theme={theme}
+          onValueChange={async (next) => {
+            const ok = await i18n.setInjectTokenEfficiencyProtocol(next);
+            if (ok) setNotice(i18n.t("settings.savedBanner"));
+          }}
+        />
       </SectionCard>
 
       <SectionCard

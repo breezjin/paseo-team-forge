@@ -22,8 +22,16 @@ import {
   buildDefaultGlobalTeam,
   LEGACY_SHORT_DEFAULT_ORCHESTRATOR_PROMPT,
 } from "./default-team";
-import type { SupportedLocale } from "../shared/settings";
-import { buildOrchestratorPrompt, readDomainContextFiles } from "./prompt-builder";
+import type {
+  ResolvedTokenEfficiencySettings,
+  SupportedLocale,
+} from "../shared/settings";
+import {
+  buildOrchestratorPrompt,
+  buildPromptTokenMetrics,
+  readDomainContextFiles,
+  type PromptTokenMetrics,
+} from "./prompt-builder";
 
 export const DEFAULT_GLOBAL_TEAM: GlobalTeam = buildDefaultGlobalTeam({
   orchestrator: { provider: "claude", model: "claude-sonnet-4-6" },
@@ -343,6 +351,7 @@ export interface ResolvedWorkspaceTeam {
   globalTeam: GlobalTeam | null;
   effectiveTeam: EffectiveTeam | null;
   promptMarkdown: string | null;
+  promptMetrics: PromptTokenMetrics | null;
   warnings: string[];
 }
 
@@ -354,7 +363,10 @@ export interface ResolvedWorkspaceTeam {
 export async function resolveWorkspaceTeam(
   workspaceDir: string,
   globalTeamsDir: string = getDefaultGlobalTeamsDir(),
-  options?: { preferredLanguage?: SupportedLocale },
+  options?: {
+    preferredLanguage?: SupportedLocale;
+    tokenEfficiency?: ResolvedTokenEfficiencySettings;
+  },
 ): Promise<ResolvedWorkspaceTeam> {
   const resolvedDir = path.resolve(workspaceDir);
   const overlayPath = getProjectOverlayPath(resolvedDir);
@@ -370,6 +382,7 @@ export async function resolveWorkspaceTeam(
       globalTeam: null,
       effectiveTeam: null,
       promptMarkdown: null,
+      promptMetrics: null,
       warnings: [
         `Failed to parse project overlay "${overlayPath}": ${
           error instanceof Error ? error.message : String(error)
@@ -386,6 +399,7 @@ export async function resolveWorkspaceTeam(
       globalTeam: null,
       effectiveTeam: null,
       promptMarkdown: null,
+      promptMetrics: null,
       warnings: [],
     };
   }
@@ -401,6 +415,7 @@ export async function resolveWorkspaceTeam(
       globalTeam: null,
       effectiveTeam: null,
       promptMarkdown: null,
+      promptMetrics: null,
       warnings: [
         error instanceof Error
           ? error.message
@@ -417,6 +432,7 @@ export async function resolveWorkspaceTeam(
       globalTeam: null,
       effectiveTeam: null,
       promptMarkdown: null,
+      promptMetrics: null,
       warnings: [`Referenced global team "${overlay.extends}" was not found in ${globalTeamsDir}`],
     };
   }
@@ -434,6 +450,11 @@ export async function resolveWorkspaceTeam(
 
   const promptMarkdown = buildOrchestratorPrompt(effectiveTeam, {
     preferredLanguage: options?.preferredLanguage,
+    tokenEfficiency: options?.tokenEfficiency,
+  });
+  const promptMetrics = buildPromptTokenMetrics(effectiveTeam, promptMarkdown, {
+    preferredLanguage: options?.preferredLanguage,
+    tokenEfficiency: options?.tokenEfficiency,
   });
 
   return {
@@ -443,6 +464,7 @@ export async function resolveWorkspaceTeam(
     globalTeam: resolvedGlobal.team,
     effectiveTeam,
     promptMarkdown,
+    promptMetrics,
     warnings: effectiveTeam.warnings,
   };
 }

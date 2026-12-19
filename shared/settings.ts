@@ -81,9 +81,42 @@ export const AUTO_CLEANUP_INTERVAL_MINUTES_PRESETS = [15, 30, 60, 360, 1440] as 
 export const DEFAULT_AUTO_CLEANUP_KEEP_RECENT = 3;
 export const AUTO_CLEANUP_KEEP_RECENT_PRESETS = [0, 3, 5, 10] as const;
 
+export const TOKEN_EFFICIENCY_MODES = ["balanced", "compact", "full"] as const;
+export type TokenEfficiencyMode = (typeof TOKEN_EFFICIENCY_MODES)[number];
+export const DEFAULT_TOKEN_EFFICIENCY_MODE: TokenEfficiencyMode = "balanced";
+
+export const REFERENCE_FILES_MODES = ["auto", "inline", "pointer"] as const;
+export type ReferenceFilesMode = (typeof REFERENCE_FILES_MODES)[number];
+export const DEFAULT_REFERENCE_FILES_MODE: ReferenceFilesMode = "auto";
+
+export const DEFAULT_INJECT_TOKEN_EFFICIENCY_PROTOCOL = true;
+
 export const TeamForgeSettingsSchema = z.object({
   uiLanguage: z.enum(["auto", ...SUPPORTED_LOCALES]).default("auto"),
   promptLanguage: z.enum(["match-ui", ...SUPPORTED_LOCALES]).default("match-ui"),
+  /**
+   * Pre-packaged token-efficiency preset for system prompt injection:
+   * - "balanced" (default): Orchestrator receives smart 1-2 line routing summaries per specialist
+   *   (full specialist prompts are still auto-injected 100% into each subagent on open), plus
+   *   the zero-loss execution protocol.
+   * - "compact": Single compact roster table + on-demand pointer mode for reference files +
+   *   zero-loss execution protocol for maximum token savings.
+   * - "full": Legacy mode that inlines every specialist's full prompt and reference files into
+   *   the orchestrator prompt.
+   */
+  tokenEfficiencyMode: z.enum(TOKEN_EFFICIENCY_MODES).default(DEFAULT_TOKEN_EFFICIENCY_MODE),
+  /**
+   * Controls how domainContext.files are injected into the orchestrator prompt:
+   * - "auto": "pointer" in compact mode, "inline" in balanced/full modes.
+   * - "inline": Always inline loaded file contents.
+   * - "pointer": Always inject file path/size pointers so agents read files on demand.
+   */
+  referenceFilesMode: z.enum(REFERENCE_FILES_MODES).default(DEFAULT_REFERENCE_FILES_MODE),
+  /**
+   * Injects concise, zero-loss token-efficiency execution guidelines into orchestrators and
+   * delegated subagents (selective reads, atomic briefs, compact evidence-based reporting).
+   */
+  injectTokenEfficiencyProtocol: z.boolean().default(DEFAULT_INJECT_TOKEN_EFFICIENCY_PROTOCOL),
   /**
    * Minutes after which an unacknowledged finished subsession automatically settles into idle
    * (clearing its finished-attention indicator in Live Flow, Spotlight, and sidebar badges,
@@ -129,12 +162,62 @@ export type TeamForgeSettings = z.infer<typeof TeamForgeSettingsSchema>;
 export const DEFAULT_TEAM_FORGE_SETTINGS: TeamForgeSettings = {
   uiLanguage: "auto",
   promptLanguage: "match-ui",
+  tokenEfficiencyMode: DEFAULT_TOKEN_EFFICIENCY_MODE,
+  referenceFilesMode: DEFAULT_REFERENCE_FILES_MODE,
+  injectTokenEfficiencyProtocol: DEFAULT_INJECT_TOKEN_EFFICIENCY_PROTOCOL,
   subsessionFinishedTtlMinutes: DEFAULT_SUBSESSION_FINISHED_TTL_MINUTES,
   autoCleanupSubsessions: DEFAULT_AUTO_CLEANUP_ENABLED,
   autoCleanupAgeHours: DEFAULT_AUTO_CLEANUP_AGE_HOURS,
   autoCleanupIntervalMinutes: DEFAULT_AUTO_CLEANUP_INTERVAL_MINUTES,
   autoCleanupKeepRecentPerWorkspace: DEFAULT_AUTO_CLEANUP_KEEP_RECENT,
 };
+
+export interface ResolvedTokenEfficiencySettings {
+  mode: TokenEfficiencyMode;
+  rosterDetail: "summary" | "compact-table" | "full";
+  referenceFilesMode: "inline" | "pointer";
+  referenceFilesPreference: ReferenceFilesMode;
+  injectExecutionProtocol: boolean;
+}
+
+export function resolveTokenEfficiencySettings(
+  settings: Partial<TeamForgeSettings> | null | undefined,
+): ResolvedTokenEfficiencySettings {
+  const rawMode = settings?.tokenEfficiencyMode;
+  const mode: TokenEfficiencyMode =
+    rawMode === "balanced" || rawMode === "compact" || rawMode === "full"
+      ? rawMode
+      : DEFAULT_TOKEN_EFFICIENCY_MODE;
+
+  const rawRefMode = settings?.referenceFilesMode;
+  const referenceFilesPreference: ReferenceFilesMode =
+    rawRefMode === "auto" || rawRefMode === "inline" || rawRefMode === "pointer"
+      ? rawRefMode
+      : DEFAULT_REFERENCE_FILES_MODE;
+
+  const referenceFilesMode: "inline" | "pointer" =
+    referenceFilesPreference === "auto"
+      ? mode === "compact"
+        ? "pointer"
+        : "inline"
+      : referenceFilesPreference;
+
+  const rosterDetail: "summary" | "compact-table" | "full" =
+    mode === "full" ? "full" : mode === "compact" ? "compact-table" : "summary";
+
+  const injectExecutionProtocol =
+    typeof settings?.injectTokenEfficiencyProtocol === "boolean"
+      ? settings.injectTokenEfficiencyProtocol
+      : DEFAULT_INJECT_TOKEN_EFFICIENCY_PROTOCOL;
+
+  return {
+    mode,
+    rosterDetail,
+    referenceFilesMode,
+    referenceFilesPreference,
+    injectExecutionProtocol,
+  };
+}
 
 export function resolveSubsessionFinishedTtlMs(
   settings: Partial<TeamForgeSettings> | null | undefined,

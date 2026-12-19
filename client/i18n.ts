@@ -12,11 +12,15 @@ import {
   resolveAutoCleanupSettings,
   resolvePromptLocale,
   resolveSubsessionFinishedTtlMs,
+  resolveTokenEfficiencySettings,
   resolveUiLocale,
   teamForgeSettings,
   type PromptLanguagePreference,
+  type ReferenceFilesMode,
   type ResolvedAutoCleanupSettings,
+  type ResolvedTokenEfficiencySettings,
   type SupportedLocale,
+  type TokenEfficiencyMode,
   type UiLanguagePreference,
 } from "../shared/settings";
 
@@ -30,6 +34,7 @@ export interface TeamForgeI18nState {
   uiLanguage: UiLanguagePreference;
   promptLanguage: PromptLanguagePreference;
   effectivePromptLocale: SupportedLocale;
+  tokenEfficiency: ResolvedTokenEfficiencySettings;
   subsessionFinishedTtlMinutes: number;
   subsessionFinishedTtlMs: number;
   autoCleanup: ResolvedAutoCleanupSettings;
@@ -40,6 +45,9 @@ export interface TeamForgeI18nState {
   t: (key: TeamForgeTranslationKey, params?: Record<string, string | number>) => string;
   setUiLanguage: (next: UiLanguagePreference) => Promise<boolean>;
   setPromptLanguage: (next: PromptLanguagePreference) => Promise<boolean>;
+  setTokenEfficiencyMode: (mode: TokenEfficiencyMode) => Promise<boolean>;
+  setReferenceFilesMode: (mode: ReferenceFilesMode) => Promise<boolean>;
+  setInjectTokenEfficiencyProtocol: (enabled: boolean) => Promise<boolean>;
   setSubsessionFinishedTtlMinutes: (minutes: number) => Promise<boolean>;
   setAutoCleanupEnabled: (enabled: boolean) => Promise<boolean>;
   setAutoCleanupAgeHours: (hours: number) => Promise<boolean>;
@@ -66,6 +74,10 @@ export function useTeamForgeI18n(): TeamForgeI18nState {
   const subsessionFinishedTtlMs = resolveSubsessionFinishedTtlMs(currentValues);
   const autoCleanup = useMemo(
     () => resolveAutoCleanupSettings(currentValues),
+    [currentValues],
+  );
+  const tokenEfficiency = useMemo(
+    () => resolveTokenEfficiencySettings(currentValues),
     [currentValues],
   );
 
@@ -106,6 +118,48 @@ export function useTeamForgeI18n(): TeamForgeI18nState {
         {
           ...settings.values,
           promptLanguage: next,
+        },
+        settings.revision,
+      );
+    },
+    [settings],
+  );
+
+  const setTokenEfficiencyMode = useCallback(
+    async (mode: TokenEfficiencyMode): Promise<boolean> => {
+      if (settings.status !== "ready") return false;
+      return settings.save(
+        {
+          ...settings.values,
+          tokenEfficiencyMode: mode,
+        },
+        settings.revision,
+      );
+    },
+    [settings],
+  );
+
+  const setReferenceFilesMode = useCallback(
+    async (mode: ReferenceFilesMode): Promise<boolean> => {
+      if (settings.status !== "ready") return false;
+      return settings.save(
+        {
+          ...settings.values,
+          referenceFilesMode: mode,
+        },
+        settings.revision,
+      );
+    },
+    [settings],
+  );
+
+  const setInjectTokenEfficiencyProtocol = useCallback(
+    async (enabled: boolean): Promise<boolean> => {
+      if (settings.status !== "ready") return false;
+      return settings.save(
+        {
+          ...settings.values,
+          injectTokenEfficiencyProtocol: enabled,
         },
         settings.revision,
       );
@@ -201,6 +255,7 @@ export function useTeamForgeI18n(): TeamForgeI18nState {
     uiLanguage,
     promptLanguage,
     effectivePromptLocale,
+    tokenEfficiency,
     subsessionFinishedTtlMinutes,
     subsessionFinishedTtlMs,
     autoCleanup,
@@ -212,6 +267,9 @@ export function useTeamForgeI18n(): TeamForgeI18nState {
     t,
     setUiLanguage,
     setPromptLanguage,
+    setTokenEfficiencyMode,
+    setReferenceFilesMode,
+    setInjectTokenEfficiencyProtocol,
     setSubsessionFinishedTtlMinutes,
     setAutoCleanupEnabled,
     setAutoCleanupAgeHours,
