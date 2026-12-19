@@ -11,9 +11,12 @@ export const es: TeamForgeLocaleResource = {
     cmdOpenDashboard: "Team Forge: Abrir Panel de Sesiones en Vivo",
     cmdOpenWorkspacePanel: "Abrir Panel de Espacio de Trabajo de Team Forge",
     cmdHandoffOrchestrator: "Team Forge: Traspasar Orquestador en Ejecución",
+    cmdResetOrchestrator: "Team Forge: Restablecer Sesión de Equipo",
     cmdOpenSettings: "Team Forge: Idioma y Preferencias",
     slashHandoffDesc: "Traspasa esta sesión activa del orquestador a un nuevo agente de Paseo",
     slashHandoffHint: "[opcional: enfoque o siguiente tarea]",
+    slashResetDesc: "Reinicia esta sesión de equipo en un orquestador limpio sin sobrecarga y archiva subsesiones antiguas",
+    slashResetHint: "[opcional: siguiente objetivo]",
   },
   common: {
     save: "Guardar",

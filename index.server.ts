@@ -593,7 +593,9 @@ export default function contribute(server: PluginServerContext) {
         request.labels?.["parentAgentId"] ??
         (typeof request.metadata?.["paseo.parent-agent-id"] === "string"
           ? request.metadata["paseo.parent-agent-id"]
-          : undefined);
+          : undefined) ??
+        sessionTracker.getKnownParentAgentId(request.agentId) ??
+        undefined;
       const handoffFrom = request.metadata?.[HANDOFF_METADATA_KEYS.fromAgentId];
       const isLegacyHandoffContinuation =
         typeof handoffFrom === "string" && handoffFrom.trim().length > 0;
@@ -608,7 +610,18 @@ export default function contribute(server: PluginServerContext) {
         }
         const slashIdx = request.provider.indexOf("/");
         const providerPart = slashIdx === -1 ? request.provider : request.provider.slice(0, slashIdx);
-        const modelPart = slashIdx === -1 ? undefined : request.provider.slice(slashIdx + 1);
+        const rawSnapshotModel = (
+          paseo.agents.ref(request.agentId).current() as { model?: unknown } | null
+        )?.model;
+        const snapshotModel =
+          typeof rawSnapshotModel === "string" && rawSnapshotModel.trim().length > 0
+            ? rawSnapshotModel.trim()
+            : undefined;
+        const modelPart =
+          (slashIdx === -1 ? undefined : request.provider.slice(slashIdx + 1)) ??
+          snapshotModel ??
+          sessionTracker.getKnownModel(request.agentId) ??
+          undefined;
         const explicitMemberId =
           typeof request.metadata?.["teamForge.memberId"] === "string"
             ? request.metadata["teamForge.memberId"]

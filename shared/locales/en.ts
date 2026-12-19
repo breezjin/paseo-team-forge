@@ -9,9 +9,12 @@ export const en = {
     cmdOpenDashboard: "Team Forge: Open Live Session Dashboard",
     cmdOpenWorkspacePanel: "Open Team Forge Workspace Panel",
     cmdHandoffOrchestrator: "Team Forge: Handoff Running Orchestrator",
+    cmdResetOrchestrator: "Team Forge: Force Reset Team Session",
     cmdOpenSettings: "Team Forge: Language & Preferences",
     slashHandoffDesc: "Hand off this running orchestrator session to a fresh Paseo agent",
     slashHandoffHint: "[optional focus or next task]",
+    slashResetDesc: "Force-reset this team session into a fresh, zero-bloat orchestrator and archive stale subsessions",
+    slashResetHint: "[optional next focus]",
   },
   common: {
     save: "Save",

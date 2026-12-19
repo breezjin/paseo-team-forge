@@ -11,9 +11,12 @@ export const ar: TeamForgeLocaleResource = {
     cmdOpenDashboard: "Team Forge: فتح لوحة الجلسات المباشرة",
     cmdOpenWorkspacePanel: "فتح لوحة مساحة العمل في Team Forge",
     cmdHandoffOrchestrator: "Team Forge: تسليم المنسق النشط",
+    cmdResetOrchestrator: "Team Forge: إعادة تعيين جلسة الفريق قسرياً",
     cmdOpenSettings: "Team Forge: اللغة والتفضيلات",
     slashHandoffDesc: "تسليم جلسة المنسق الجارية إلى وكيل Paseo جديد",
     slashHandoffHint: "[اختياري: المهمة التالية أو نقطة التركيز]",
+    slashResetDesc: "إعادة تعيين جلسة الفريق إلى منسق جديد وخفيف مع أرشفة الجلسات الفرعية القديمة",
+    slashResetHint: "[اختياري: الهدف التالي]",
   },
   common: {
     save: "حفظ",

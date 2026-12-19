@@ -11,9 +11,12 @@ export const fr: TeamForgeLocaleResource = {
     cmdOpenDashboard: "Team Forge : Ouvrir le Tableau de Bord en Direct",
     cmdOpenWorkspacePanel: "Ouvrir le Panneau d'Espace Team Forge",
     cmdHandoffOrchestrator: "Team Forge : Passer le Relais à un Orchestrateur",
+    cmdResetOrchestrator: "Team Forge : Réinitialiser la Session d'Équipe",
     cmdOpenSettings: "Team Forge : Langue et Préférences",
     slashHandoffDesc: "Transférer cette session d'orchestrateur active vers un nouvel agent Paseo",
     slashHandoffHint: "[optionnel : objectif ou prochaine tâche]",
+    slashResetDesc: "Réinitialiser la session d'équipe vers un nouvel orchestrateur léger et archiver les anciennes sous-sessions",
+    slashResetHint: "[optionnel : prochain objectif]",
   },
   common: {
     save: "Enregistrer",

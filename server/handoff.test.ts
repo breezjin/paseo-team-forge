@@ -6,6 +6,7 @@ import {
   buildHandoffAgentMetadata,
   buildHandoffTitle,
   buildResetHandoffBriefing,
+  createHandoffAgentTool,
   executeOrchestratorHandoff,
   formatTimelineForHandoff,
   HANDOFF_METADATA_KEYS,
@@ -429,5 +430,86 @@ describe("Orchestrator Handoff runtime helpers", () => {
     expect(
       (createPayload?.metadata as Record<string, unknown>)?.[HANDOFF_METADATA_KEYS.fromAgentId],
     ).toBe("orch-old");
+  });
+
+  it("createHandoffAgentTool refreshes missing source snapshot and preserves latest generation metadata", async () => {
+    let createdPayload: Record<string, unknown> | undefined;
+    let refreshed = false;
+
+    const tool = createHandoffAgentTool({
+      effectiveTeam: null,
+      sourceMetadata: { [HANDOFF_METADATA_KEYS.generation]: 1 },
+    });
+
+    const providerSnapshot = {
+      providers: [
+        {
+          id: "claude",
+          label: "Claude",
+          available: true,
+          models: [{ id: "claude-opus-4-6", label: "Opus 4.6", isDefault: false }],
+        },
+      ],
+    };
+
+    const fakeContext = {
+      agent: {
+        id: "orch-gen3",
+        workspaceId: "ws-tool",
+        cwd: "/tmp/ws-tool",
+        provider: "claude",
+      },
+      paseo: {
+        providers: {
+          waitForReady: async () => providerSnapshot,
+          snapshot: async () => providerSnapshot,
+        },
+        agents: {
+          ref: () => ({
+            current: () => null,
+            refresh: async () => {
+              refreshed = true;
+              return {
+                id: "orch-gen3",
+                provider: "claude",
+                model: "claude-opus-4-6",
+                metadata: { [HANDOFF_METADATA_KEYS.generation]: 3 },
+              };
+            },
+          }),
+        },
+        workspaces: {
+          ref: () => ({
+            agents: {
+              create: async (opts: Record<string, unknown>) => {
+                createdPayload = opts;
+                return { id: "orch-gen4" };
+              },
+            },
+          }),
+        },
+      },
+    };
+
+    const result = (await tool.execute(
+      {
+        title: "Continue auth migration",
+        briefing:
+          "## Task\nFinish migrating auth middleware and run integration tests on the new session store.",
+      },
+      fakeContext as unknown as Parameters<typeof tool.execute>[1],
+    )) as { content: Array<{ type: string; text: string }>; isError?: boolean };
+
+    expect(refreshed).toBe(true);
+    expect(result.isError).toBeUndefined();
+    const parsed = JSON.parse(result.content[0].text) as Record<string, unknown>;
+    expect(parsed.newAgentId).toBe("orch-gen4");
+    expect(parsed.model).toBe("claude-opus-4-6");
+    expect(parsed.generation).toBe(4);
+    expect(
+      (createdPayload?.metadata as Record<string, unknown> | undefined)?.[
+        HANDOFF_METADATA_KEYS.generation
+      ],
+    ).toBe(4);
   });
 });

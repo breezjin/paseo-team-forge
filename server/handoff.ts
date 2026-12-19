@@ -958,7 +958,14 @@ export function createHandoffAgentTool(options: {
       }
 
       const sourceHandle = context.paseo.agents.ref(context.agent.id);
-      const sourceSnapshot = sourceHandle.current() as { model?: string | null } | null;
+      const sourceSnapshot = (sourceHandle.current() ??
+        (await sourceHandle.refresh().catch(() => null))) as
+        | { model?: string | null; metadata?: Record<string, unknown> }
+        | null;
+      const effectiveSourceMetadata =
+        sourceSnapshot?.metadata && typeof sourceSnapshot.metadata === "object"
+          ? sourceSnapshot.metadata
+          : options.sourceMetadata;
       const catalog = await fetchProviderCatalog(context.paseo, context.agent.cwd);
       const selection = resolveHandoffTargetSelection({
         catalog,
@@ -972,7 +979,7 @@ export function createHandoffAgentTool(options: {
       const preserveTeamRoster = options.effectiveTeam?.handoff.preserveTeamRoster ?? true;
       const { metadata, generation } = buildHandoffAgentMetadata({
         sourceAgentId: context.agent.id,
-        previousMetadata: options.sourceMetadata,
+        previousMetadata: effectiveSourceMetadata,
         teamId: options.effectiveTeam?.globalTeamId,
         teamName: options.effectiveTeam?.globalTeamName,
         preserveTeamRoster,

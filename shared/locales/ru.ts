@@ -11,9 +11,12 @@ export const ru: TeamForgeLocaleResource = {
     cmdOpenDashboard: "Team Forge: Открыть живой дашборд сессий",
     cmdOpenWorkspacePanel: "Открыть панель рабочей области Team Forge",
     cmdHandoffOrchestrator: "Team Forge: Передать активный оркестратор",
+    cmdResetOrchestrator: "Team Forge: Принудительно сбросить командную сессию",
     cmdOpenSettings: "Team Forge: Язык и настройки",
     slashHandoffDesc: "Передать текущую сессию оркестратора новому агенту Paseo",
     slashHandoffHint: "[опционально: фокус или следующая задача]",
+    slashResetDesc: "Сбросить командную сессию в чистый оркестратор без лишнего контекста и архивировать старые подсессии",
+    slashResetHint: "[опционально: следующая цель]",
   },
   common: {
     save: "Сохранить",

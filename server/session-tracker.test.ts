@@ -461,4 +461,135 @@ describe("TeamForgeSessionTracker", () => {
     expect(snapshot.summary.attentionSessions).toBe(3);
     expect(snapshot.workspaces[0].attentionCount).toBe(3);
   });
+
+  it("evicts archived telemetry to bound memory while preserving parent lookup cache", () => {
+    const tracker = new TeamForgeSessionTracker();
+
+    tracker.onAgentCreated({
+      id: "sub-archived",
+      workspaceId: "ws-mem",
+      parentAgentId: "orch-parent",
+      provider: "claude",
+      cwd: "/tmp/ws-mem",
+      title: "[Reviewer] Check PR",
+      background: false,
+      metadata: { "teamForge.teamId": "core" },
+    });
+    expect(tracker.getTrackedTelemetryCount()).toBe(1);
+    expect(tracker.getKnownParentAgentId("sub-archived")).toBe("orch-parent");
+
+    tracker.onAgentArchived({
+      id: "sub-archived",
+      workspaceId: "ws-mem",
+      parentAgentId: "orch-parent",
+      provider: "claude",
+      cwd: "/tmp/ws-mem",
+      title: "[Reviewer] Check PR",
+      background: false,
+      metadata: { "teamForge.teamId": "core" },
+    });
+
+    // Heavy telemetry entry is released, lightweight parent cache is kept
+    expect(tracker.getTrackedTelemetryCount()).toBe(0);
+    expect(tracker.getKnownParentAgentId("sub-archived")).toBe("orch-parent");
+
+    // Verify LRU cap (<= 500) protects active turns from eviction
+    tracker.onTurnBefore({
+      id: "active-agent",
+      workspaceId: "ws-mem",
+      parentAgentId: null,
+      provider: "claude",
+      cwd: "/tmp/ws-mem",
+      title: "Active Orchestrator",
+      background: false,
+      metadata: {},
+    });
+
+    for (let i = 0; i < 550; i += 1) {
+      tracker.onAgentCreated({
+        id: `idle-agent-${i}`,
+        workspaceId: "ws-mem",
+        parentAgentId: "active-agent",
+        provider: "claude",
+        cwd: "/tmp/ws-mem",
+        title: `Sub ${i}`,
+        background: false,
+        metadata: {},
+      });
+    }
+
+    expect(tracker.getTrackedTelemetryCount()).toBeLessThanOrEqual(500);
+    expect(tracker.getKnownParentAgentId("idle-agent-0")).toBe("active-agent");
+  });
+
+  it("paginates agents.list across multiple pages via nextCursor and deduplicates IDs", async () => {
+    const tracker = new TeamForgeSessionTracker();
+    const calls: Array<string | undefined> = [];
+
+    const mockPaseo = {
+      workspaces: {
+        list: async () => ({
+          entries: [{ id: "ws-page", title: "Paged Repo", workspaceDirectory: "/tmp/ws-page" }],
+        }),
+      },
+      agents: {
+        list: async (params: { page?: { cursor?: string; limit?: number } }) => {
+          const cursor = params?.page?.cursor;
+          calls.push(cursor);
+          if (!cursor) {
+            return {
+              entries: [
+                {
+                  agent: {
+                    id: "agent-1",
+                    workspaceId: "ws-page",
+                    title: "Orchestrator",
+                    provider: "claude",
+                    model: "claude-sonnet-4-6",
+                    status: "idle",
+                  },
+                },
+              ],
+              pageInfo: { nextCursor: "cursor-page-2" },
+            };
+          }
+          return {
+            entries: [
+              // Duplicate from page 1 should be skipped
+              {
+                agent: {
+                  id: "agent-1",
+                  workspaceId: "ws-page",
+                  title: "Orchestrator",
+                  provider: "claude",
+                  model: "claude-sonnet-4-6",
+                  status: "idle",
+                },
+              },
+              {
+                agent: {
+                  id: "agent-2",
+                  workspaceId: "ws-page",
+                  title: "[Engineer] Page 2 Task",
+                  provider: "codex",
+                  model: "gpt-5.3-codex",
+                  status: "running",
+                  labels: { "paseo.parent-agent-id": "agent-1" },
+                },
+              },
+            ],
+            pageInfo: { nextCursor: null },
+          };
+        },
+      },
+    } as unknown as PaseoApi;
+
+    const snapshot = await tracker.buildSnapshot({
+      paseo: mockPaseo,
+      resolveTeam: async () => ({ effectiveTeam: null }),
+    });
+
+    expect(calls).toEqual([undefined, "cursor-page-2"]);
+    expect(snapshot.sessions.map((s) => s.id).sort()).toEqual(["agent-1", "agent-2"]);
+  });
 });

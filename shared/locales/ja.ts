@@ -11,9 +11,12 @@ export const ja: TeamForgeLocaleResource = {
     cmdOpenDashboard: "Team Forge: ライブセッションダッシュボードを開く",
     cmdOpenWorkspacePanel: "Team Forge ワークスペースパネルを開く",
     cmdHandoffOrchestrator: "Team Forge: 実行中のオーケストレーターを引き継ぐ",
+    cmdResetOrchestrator: "Team Forge: チームセッションを強制リセット",
     cmdOpenSettings: "Team Forge: 言語と環境設定",
     slashHandoffDesc: "実行中のオーケストレーターセッションを新しい Paseo エージェントへ引き継ぎます",
     slashHandoffHint: "[任意: 次のタスクや注力ポイント]",
+    slashResetDesc: "古いサブセッションを整理し、最小コンテキストの新しいチームオーケストレーターへ即座にリセットします",
+    slashResetHint: "[任意: 次の作業目標]",
   },
   common: {
     save: "保存",

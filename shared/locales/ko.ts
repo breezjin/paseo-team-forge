@@ -11,9 +11,12 @@ export const ko: TeamForgeLocaleResource = {
     cmdOpenDashboard: "Team Forge: 실시간 세션 대시보드 열기",
     cmdOpenWorkspacePanel: "Team Forge 워크스페이스 패널 열기",
     cmdHandoffOrchestrator: "Team Forge: 실행 중인 오케스트레이터 핸드오프",
+    cmdResetOrchestrator: "Team Forge: 팀 세션 강제 초기화 핸드오프",
     cmdOpenSettings: "Team Forge: 언어 및 환경설정",
     slashHandoffDesc: "현재 실행 중인 오케스트레이터 세션을 새 Paseo 에이전트로 인계합니다",
     slashHandoffHint: "[선택: 다음 작업 또는 집중할 내용]",
+    slashResetDesc: "이전 대화와 낡은 하위 세션을 정리하고 최적화된 새 팀 오케스트레이터로 즉시 초기화합니다",
+    slashResetHint: "[선택: 다음 작업 목표]",
   },
   common: {
     save: "저장",

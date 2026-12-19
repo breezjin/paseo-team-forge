@@ -24,6 +24,10 @@ import { resolveWorkspaceTeam } from "./store";
 
 const MAX_RETAINED_EVENTS = 150;
 const SNAPSHOT_EVENTS_LIMIT = 60;
+const MAX_TELEMETRY_ENTRIES = 500;
+const MAX_ARCHIVED_PARENT_CACHE = 500;
+const SNAPSHOT_AGENT_PAGE_LIMIT = 200;
+const SNAPSHOT_MAX_AGENT_PAGES = 5;
 
 interface AgentLiveTelemetry {
   turnCount: number;
@@ -176,12 +180,25 @@ export interface BuildDashboardSnapshotOptions {
  */
 export class TeamForgeSessionTracker {
   private readonly telemetry = new Map<string, AgentLiveTelemetry>();
+  private readonly archivedParentById = new Map<string, string>();
   private readonly events: DashboardEvent[] = [];
   private readonly subscribers = new Set<DashboardSubscriber>();
   private eventSeq = 0;
 
   getKnownParentAgentId(agentId: string): string | null {
-    return this.telemetry.get(agentId)?.lastKnownParentAgentId ?? null;
+    return (
+      this.telemetry.get(agentId)?.lastKnownParentAgentId ??
+      this.archivedParentById.get(agentId) ??
+      null
+    );
+  }
+
+  getKnownModel(agentId: string): string | null {
+    return this.telemetry.get(agentId)?.lastKnownModel ?? null;
+  }
+
+  getTrackedTelemetryCount(): number {
+    return this.telemetry.size;
   }
 
   subscribe(
@@ -213,25 +230,57 @@ export class TeamForgeSessionTracker {
     return filtered.slice(0, limit);
   }
 
+  private recordArchivedParent(agentId: string, parentId: string | null | undefined): void {
+    if (!parentId) return;
+    if (this.archivedParentById.has(agentId)) {
+      this.archivedParentById.delete(agentId);
+    }
+    this.archivedParentById.set(agentId, parentId);
+    while (this.archivedParentById.size > MAX_ARCHIVED_PARENT_CACHE) {
+      const oldestKey = this.archivedParentById.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.archivedParentById.delete(oldestKey);
+    }
+  }
+
+  private evictTelemetryIfNeeded(): void {
+    if (this.telemetry.size <= MAX_TELEMETRY_ENTRIES) return;
+    for (const [id, entry] of this.telemetry.entries()) {
+      if (this.telemetry.size <= MAX_TELEMETRY_ENTRIES) break;
+      if (entry.activeTurnStartedAt !== null || entry.pendingPermissionIds.size > 0) {
+        continue;
+      }
+      if (entry.lastKnownParentAgentId) {
+        this.recordArchivedParent(id, entry.lastKnownParentAgentId);
+      }
+      this.telemetry.delete(id);
+    }
+  }
+
   private getOrCreateTelemetry(agentId: string): AgentLiveTelemetry {
     let entry = this.telemetry.get(agentId);
-    if (!entry) {
-      entry = {
-        turnCount: 0,
-        activeTurnStartedAt: null,
-        lastTurnDurationMs: null,
-        lastTurnOutcome: null,
-        pendingPermissionIds: new Set<string>(),
-        lastKnownTitle: null,
-        lastKnownWorkspaceId: null,
-        lastKnownParentAgentId: null,
-        lastKnownTeamId: null,
-        lastKnownTeamName: null,
-        lastKnownProvider: null,
-        lastKnownModel: null,
-      };
+    if (entry) {
+      // Refresh LRU insertion order
+      this.telemetry.delete(agentId);
       this.telemetry.set(agentId, entry);
+      return entry;
     }
+    entry = {
+      turnCount: 0,
+      activeTurnStartedAt: null,
+      lastTurnDurationMs: null,
+      lastTurnOutcome: null,
+      pendingPermissionIds: new Set<string>(),
+      lastKnownTitle: null,
+      lastKnownWorkspaceId: null,
+      lastKnownParentAgentId: this.archivedParentById.get(agentId) ?? null,
+      lastKnownTeamId: null,
+      lastKnownTeamName: null,
+      lastKnownProvider: null,
+      lastKnownModel: null,
+    };
+    this.telemetry.set(agentId, entry);
+    this.evictTelemetryIfNeeded();
     return entry;
   }
 
@@ -502,21 +551,35 @@ export class TeamForgeSessionTracker {
     const metadata = readRecord(agent.metadata);
     if (isInternalTeamForgeAgent(metadata)) return;
 
-    const entry = this.getOrCreateTelemetry(agent.id);
-    this.syncMetadata(entry, agent);
-    entry.activeTurnStartedAt = null;
-    entry.pendingPermissionIds.clear();
+    const existing = this.telemetry.get(agent.id);
+    const parentId =
+      readString(agent.parentAgentId) ??
+      readString(readRecord((agent as unknown as Record<string, unknown>).labels)?.["paseo.parent-agent-id"]) ??
+      readString(metadata?.["paseo.parent-agent-id"]) ??
+      existing?.lastKnownParentAgentId ??
+      this.archivedParentById.get(agent.id) ??
+      null;
+    const teamId = readString(metadata?.["teamForge.teamId"]) ?? existing?.lastKnownTeamId ?? null;
+    const teamName =
+      readString(metadata?.["teamForge.teamName"]) ?? existing?.lastKnownTeamName ?? null;
+    const title = agent.title ?? existing?.lastKnownTitle ?? null;
+    const model = existing?.lastKnownModel ?? null;
+
+    // Release full telemetry for archived agents so long-running daemons keep bounded memory,
+    // retaining only a compact bounded parent lookup cache.
+    this.telemetry.delete(agent.id);
+    this.recordArchivedParent(agent.id, parentId);
 
     this.recordEvent({
       kind: "agent_archived",
       workspaceId: agent.workspaceId,
       agentId: agent.id,
-      agentTitle: agent.title ?? entry.lastKnownTitle,
-      parentAgentId: agent.parentAgentId,
-      teamId: entry.lastKnownTeamId,
-      teamName: entry.lastKnownTeamName,
+      agentTitle: title,
+      parentAgentId: parentId,
+      teamId,
+      teamName,
       provider: agent.provider,
-      model: entry.lastKnownModel,
+      model,
     });
   }
 
@@ -567,21 +630,60 @@ export class TeamForgeSessionTracker {
       resolveTeam = (cwd: string) => resolveWorkspaceTeam(cwd),
     } = options;
 
-    const [workspacesResult, agentsResult] = await Promise.all([
+    const listActiveAgents = async (): Promise<Array<{ agent: Record<string, unknown> }>> => {
+      const entries: Array<{ agent: Record<string, unknown> }> = [];
+      const seenIds = new Set<string>();
+      let cursor: string | undefined;
+
+      for (let page = 0; page < SNAPSHOT_MAX_AGENT_PAGES; page += 1) {
+        const response = (await paseo.agents
+          .list({
+            filter: {
+              includeArchived: false,
+              includeBackground,
+            },
+            page: cursor
+              ? { limit: SNAPSHOT_AGENT_PAGE_LIMIT, cursor }
+              : { limit: SNAPSHOT_AGENT_PAGE_LIMIT },
+            sort: [{ key: "updated_at", direction: "desc" }],
+          })
+          .catch(() => null)) as {
+          entries?: Array<{ agent: Record<string, unknown> }>;
+          pageInfo?: { nextCursor?: string | null };
+          nextCursor?: string | null;
+        } | null;
+
+        if (!response || !Array.isArray(response.entries) || response.entries.length === 0) {
+          break;
+        }
+
+        for (const item of response.entries) {
+          const agentRec = readRecord(item?.agent);
+          const id = readString(agentRec?.id);
+          if (id) {
+            if (seenIds.has(id)) continue;
+            seenIds.add(id);
+          }
+          entries.push(item);
+        }
+
+        const next = readString(response.pageInfo?.nextCursor) ?? readString(response.nextCursor);
+        if (!next || next === cursor) {
+          break;
+        }
+        cursor = next;
+      }
+
+      return entries;
+    };
+
+    const [workspacesResult, agentEntries] = await Promise.all([
       paseo.workspaces
         .list({ page: { limit: 100 } })
         .catch(() => ({ entries: [] as Array<Record<string, unknown>> })),
-      paseo.agents
-        .list({
-          filter: {
-            includeArchived: false,
-            includeBackground,
-          },
-          page: { limit: 200 },
-          sort: [{ key: "updated_at", direction: "desc" }],
-        })
-        .catch(() => ({ entries: [] as Array<{ agent: Record<string, unknown> }> })),
+      listActiveAgents(),
     ]);
+    const agentsResult = { entries: agentEntries };
 
     // Map workspaces by id & normalized directory
     const workspaceById = new Map<

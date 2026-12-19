@@ -11,9 +11,12 @@ export const zhCN: TeamForgeLocaleResource = {
     cmdOpenDashboard: "Team Forge：打开实时会话仪表盘",
     cmdOpenWorkspacePanel: "打开 Team Forge 工作区面板",
     cmdHandoffOrchestrator: "Team Forge：交接运行中的编排器",
+    cmdResetOrchestrator: "Team Forge：强制重置团队会话",
     cmdOpenSettings: "Team Forge：语言与偏好设置",
     slashHandoffDesc: "将当前运行中的编排器会话交接给新的 Paseo 智能体",
     slashHandoffHint: "[可选：下一步重点或任务]",
+    slashResetDesc: "归档旧子会话并立即启动干净、零冗余的全新团队编排器会话",
+    slashResetHint: "[可选：下一步目标]",
   },
   common: {
     save: "保存",

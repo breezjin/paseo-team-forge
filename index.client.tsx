@@ -118,6 +118,25 @@ export default function contribute(client: PluginClientContext) {
     },
   });
 
+  // Slash command inside any running agent chat: /team-reset [optional next focus]
+  client.addSlashCommand({
+    name: "team-reset",
+    context: "agent",
+    description: teamForgeMessages.message("nav.slashResetDesc"),
+    argumentHint: teamForgeMessages.message("nav.slashResetHint"),
+    async onSubmit({ agent, workspace, args, rpc, openPanel }) {
+      await rpc(handoffOrchestratorRpc, {
+        workspaceId: workspace.id,
+        sourceAgentId: agent.id,
+        ...(args.trim() ? { task: args.trim() } : {}),
+        briefingMode: "reset",
+        archiveSource: true,
+        archiveSubsessions: true,
+      });
+      openPanel(WORKSPACE_PANEL_ID);
+    },
+  });
+
   client.addCommandCenterItem({
     id: "open-global-teams",
     title: teamForgeMessages.message("nav.cmdOpenGlobalTeams"),
@@ -171,6 +190,24 @@ export default function contribute(client: PluginClientContext) {
         workspaceId: workspace.id,
         sourceAgentId: agent.id,
         briefingMode: "auto",
+      });
+      openPanel(WORKSPACE_PANEL_ID);
+    },
+  });
+
+  client.addCommandCenterItem({
+    id: "reset-running-orchestrator",
+    title: teamForgeMessages.message("nav.cmdResetOrchestrator"),
+    icon: "RefreshCw",
+    keywords: ["reset", "clear", "handoff", "orchestrator", "team", "초기화"],
+    context: "agent",
+    async onSelect({ agent, workspace, rpc, openPanel }) {
+      await rpc(handoffOrchestratorRpc, {
+        workspaceId: workspace.id,
+        sourceAgentId: agent.id,
+        briefingMode: "reset",
+        archiveSource: true,
+        archiveSubsessions: true,
       });
       openPanel(WORKSPACE_PANEL_ID);
     },
