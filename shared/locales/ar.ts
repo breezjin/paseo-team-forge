@@ -48,7 +48,7 @@ export const ar: TeamForgeLocaleResource = {
     uiLanguageSubtitle: "اتبع لغة تطبيق Paseo تلقائياً أو ثبّت Team Forge على أي لغة يدعمها Paseo.",
     paseoDetected: "لغة تطبيق Paseo المكتشفة: {{language}}",
     promptLanguageTitle: "لغة مطالبات الذكاء الاصطناعي وملخصات التسليم",
-    promptLanguageSubtitle: "تتحكم في اللغة المستخدمة عند إنشاء الفرق بالموجه وتلخيص التسليم وإرشاد المنسق.",
+    promptLanguageSubtitle: "تتحكم في اللغة المستخدمة في مسودات منشئ الموجه وملخصات التسليم وإرشادات المنسق وتقارير الوكلاء الفرعيين.",
     matchUiLanguage: "مطابقة لغة الواجهة ({{language}})",
     savedBanner: "تم حفظ التفضيلات.",
     resetBanner: "تمت إعادة التفضيلات إلى الإعدادات الافتراضية.",

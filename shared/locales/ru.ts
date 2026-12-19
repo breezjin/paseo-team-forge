@@ -48,7 +48,7 @@ export const ru: TeamForgeLocaleResource = {
     uiLanguageSubtitle: "Автоматически следует за языком Paseo или фиксирует любой выбранный язык Paseo для Team Forge.",
     paseoDetected: "Текущий язык Paseo: {{language}}",
     promptLanguageTitle: "Язык AI-промптов и брифингов передачи",
-    promptLanguageSubtitle: "Определяет язык генерации команд, сводок передачи и языковых инструкций оркестратора.",
+    promptLanguageSubtitle: "Определяет язык генерации команд, сводок передачи, инструкций оркестратора и отчётов субагентов.",
     matchUiLanguage: "Как язык интерфейса ({{language}})",
     savedBanner: "Настройки сохранены.",
     resetBanner: "Настройки сброшены по умолчанию.",

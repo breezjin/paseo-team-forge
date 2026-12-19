@@ -48,7 +48,7 @@ export const ja: TeamForgeLocaleResource = {
     uiLanguageSubtitle: "Paseo アプリの言語設定に自動で追従するか、Team Forge 専用の言語を固定できます。",
     paseoDetected: "検出された Paseo アプリ言語: {{language}}",
     promptLanguageTitle: "AI プロンプト・ハンドオフ要約の言語",
-    promptLanguageSubtitle: "プロンプトビルダーの下書き、ハンドオフ要約、オーケストレーターの言語ガイドに使用する言語を指定します。",
+    promptLanguageSubtitle: "プロンプトビルダーの下書き、ハンドオフ要約、オーケストレーターの言語ガイド、およびサブエージェントの報告言語を指定します。",
     matchUiLanguage: "インターフェース言語に合わせる ({{language}})",
     savedBanner: "設定を保存しました。",
     resetBanner: "設定をデフォルトに戻しました。",

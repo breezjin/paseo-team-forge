@@ -48,7 +48,7 @@ export const es: TeamForgeLocaleResource = {
     uiLanguageSubtitle: "Sigue automáticamente el idioma activo de Paseo o fija Team Forge en cualquier idioma de Paseo.",
     paseoDetected: "Idioma detectado en Paseo: {{language}}",
     promptLanguageTitle: "Idioma de Prompts de IA y Resúmenes de Traspaso",
-    promptLanguageSubtitle: "Controla el idioma usado al redactar equipos con el Generador de Prompts, resumir traspasos o guiar al orquestador.",
+    promptLanguageSubtitle: "Controla el idioma usado en borradores del Generador de Prompts, resúmenes de traspaso, guías del orquestador e informes de subagentes.",
     matchUiLanguage: "Igual al idioma de la interfaz ({{language}})",
     savedBanner: "Preferencias guardadas.",
     resetBanner: "Preferencias restablecidas a los valores predeterminados.",

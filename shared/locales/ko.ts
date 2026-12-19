@@ -48,7 +48,7 @@ export const ko: TeamForgeLocaleResource = {
     uiLanguageSubtitle: "Paseo 앱의 현재 언어를 자동으로 따르거나, 원하는 Paseo 언어로 고정할 수 있습니다.",
     paseoDetected: "감지된 Paseo 앱 언어: {{language}}",
     promptLanguageTitle: "AI 프롬프트 및 핸드오프 브리핑 언어",
-    promptLanguageSubtitle: "프롬프트 빌더로 팀/오버레이를 생성하거나 핸드오프 요약·오케스트레이터 언어 안내를 작성할 때 사용할 언어를 지정합니다.",
+    promptLanguageSubtitle: "프롬프트 빌더 초안, 핸드오프 요약, 오케스트레이터 언어 안내, 그리고 각 서브에이전트가 보고할 때 사용할 언어를 지정합니다.",
     matchUiLanguage: "인터페이스 언어와 동일 ({{language}})",
     savedBanner: "설정이 저장되었습니다.",
     resetBanner: "설정이 기본값으로 초기화되었습니다.",

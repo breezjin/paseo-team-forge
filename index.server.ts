@@ -109,16 +109,36 @@ export default function contribute(server: PluginServerContext) {
     return typeof raw === "string" && raw.trim().length > 0 ? raw.trim() : null;
   };
 
+  const resolveHostFallbackLocale = (): string | undefined => {
+    const envCandidates = [process.env.LC_ALL, process.env.LC_MESSAGES, process.env.LANG];
+    for (const raw of envCandidates) {
+      if (!raw || typeof raw !== "string") continue;
+      const trimmed = raw.trim();
+      if (!trimmed || /^(c|posix)(\.|$)/i.test(trimmed)) continue;
+      return trimmed.split(".")[0];
+    }
+    try {
+      const intlLocale = Intl.DateTimeFormat().resolvedOptions().locale;
+      if (intlLocale && intlLocale.trim().length > 0) {
+        return intlLocale.trim();
+      }
+    } catch {
+      // Ignore Intl errors on stripped runtimes
+    }
+    return undefined;
+  };
+
   const readPreferredPromptLocale = async (): Promise<SupportedLocale> => {
+    const fallbackLocale = resolveHostFallbackLocale();
     try {
       const state = await preferences.read();
       if (state.status === "ready") {
-        return resolvePromptLocale(state.values);
+        return resolvePromptLocale(state.values, fallbackLocale);
       }
     } catch {
-      // Fallback to default English if settings are not yet ready
+      // Fallback to host locale or English if settings are not yet ready
     }
-    return "en";
+    return resolvePromptLocale(undefined, fallbackLocale);
   };
 
   const readSubsessionFinishedTtlMs = async (): Promise<number> => {

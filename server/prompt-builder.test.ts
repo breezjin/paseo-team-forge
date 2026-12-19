@@ -120,11 +120,13 @@ describe("server/prompt-builder", () => {
     }
   });
 
-  it("includes Paseo Delegation Protocol with [Role] title convention when members exist, and omits when roster is empty", () => {
-    const withMembers = buildOrchestratorPrompt(sampleTeam);
+  it("includes Paseo Delegation Protocol with [Role] title convention and subagent reporting language when members exist, and omits when roster is empty", () => {
+    const withMembers = buildOrchestratorPrompt(sampleTeam, { preferredLanguage: "ko" });
     assert.ok(withMembers.includes("## Delegation Protocol (Paseo Subagents)"));
     assert.ok(withMembers.includes("`[Role]`"));
     assert.ok(withMembers.includes("`<provider>/<model>`"));
+    assert.ok(withMembers.includes("**Reporting language:**"));
+    assert.ok(withMembers.includes("한국어 (Korean, `ko`)"));
 
     const emptyRoster = buildOrchestratorPrompt({
       ...sampleTeam,
@@ -133,7 +135,7 @@ describe("server/prompt-builder", () => {
     assert.ok(!emptyRoster.includes("## Delegation Protocol (Paseo Subagents)"));
   });
 
-  it("builds a lean specialist-only prompt for subagents without orchestrator instructions, full roster, file dumps, or handoff protocol", () => {
+  it("builds a lean specialist-only prompt for subagents with strict Team Forge reporting language and without orchestrator bloat", () => {
     const subPrompt = buildSubagentPrompt(sampleTeam, sampleTeam.members[0] ?? null, {
       preferredLanguage: "ko",
     });
@@ -143,7 +145,10 @@ describe("server/prompt-builder", () => {
     assert.ok(subPrompt.includes("Design clean APIs."));
     assert.ok(subPrompt.includes("### Project Rules"));
     assert.ok(subPrompt.includes("Keep tests fast"));
-    assert.ok(subPrompt.includes("## Language Preference"));
+    assert.ok(subPrompt.includes("## Reporting Language"));
+    assert.ok(subPrompt.includes("한국어 (Korean, `ko`)"));
+    // Subagents must not drift into English when the task brief/code is in English
+    assert.ok(!subPrompt.includes("unless the user explicitly writes in another language"));
 
     // Must never leak orchestrator instructions, full roster, heavy reference files, or handoff protocol
     assert.ok(!subPrompt.includes("## Orchestrator Instructions"));
@@ -153,16 +158,22 @@ describe("server/prompt-builder", () => {
     assert.ok(!subPrompt.includes("team_forge_handoff"));
   });
 
-  it("returns null for unmatched subagent when no project rules or non-English locale apply", () => {
+  it("enforces Team Forge reporting language on subagents for English as well, and returns null only when nothing applies", () => {
     const minimalTeam: EffectiveTeam = {
       ...sampleTeam,
       domainContext: { files: [], rules: [], loadedFiles: [] },
     };
-    assert.equal(buildSubagentPrompt(minimalTeam, null, { preferredLanguage: "en" }), null);
+    assert.equal(buildSubagentPrompt(minimalTeam, null), null);
+
+    const enSubagent = buildSubagentPrompt(minimalTeam, null, { preferredLanguage: "en" });
+    assert.ok(enSubagent !== null);
+    assert.ok(enSubagent.includes("## Reporting Language"));
+    assert.ok(enSubagent.includes("English (English, `en`)"));
 
     const rulesOnly = buildSubagentPrompt(sampleTeam, null, { preferredLanguage: "en" });
     assert.ok(rulesOnly !== null);
     assert.ok(rulesOnly.includes("Keep tests fast"));
+    assert.ok(rulesOnly.includes("## Reporting Language"));
     assert.ok(!rulesOnly.includes("## Orchestrator Instructions"));
   });
 });

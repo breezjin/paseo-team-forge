@@ -48,7 +48,7 @@ export const zhCN: TeamForgeLocaleResource = {
     uiLanguageSubtitle: "自动跟随 Paseo 应用语言，或将 Team Forge 固定为任意 Paseo 支持的语言。",
     paseoDetected: "检测到的 Paseo 应用语言：{{language}}",
     promptLanguageTitle: "AI 提示词与交接简报语言",
-    promptLanguageSubtitle: "控制提示词生成器起草团队、交接摘要以及编排器语言引导时使用的语言。",
+    promptLanguageSubtitle: "控制提示词生成器草稿、交接摘要、编排器语言引导以及子智能体汇报时使用的语言。",
     matchUiLanguage: "与界面语言一致 ({{language}})",
     savedBanner: "偏好设置已保存。",
     resetBanner: "偏好设置已恢复默认。",

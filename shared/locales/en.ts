@@ -46,7 +46,7 @@ export const en = {
     uiLanguageSubtitle: "Follow Paseo's active app language automatically, or pin Team Forge to any Paseo language.",
     paseoDetected: "Paseo app language: {{language}}",
     promptLanguageTitle: "AI Prompt & Handoff Briefing Language",
-    promptLanguageSubtitle: "Controls the language used when Team Forge drafts teams with Prompt Builder, summarizes handoffs, or injects orchestrator language guidance.",
+    promptLanguageSubtitle: "Controls the language used for Prompt Builder drafts, handoff summaries, orchestrator guidance, and delegated subagent reports.",
     matchUiLanguage: "Match Interface Language ({{language}})",
     savedBanner: "Preferences saved.",
     resetBanner: "Preferences reset to defaults.",

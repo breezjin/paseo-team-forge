@@ -183,8 +183,11 @@ export function buildHandoffProtocolMarkdown(
   return lines.join("\n");
 }
 
-function buildDelegationProtocolMarkdown(): string {
-  return [
+function buildDelegationProtocolMarkdown(
+  preferredLanguage: SupportedLocale | undefined,
+): string {
+  const langInfo = preferredLanguage ? LOCALE_BY_CODE[preferredLanguage] : undefined;
+  const lines = [
     "## Delegation Protocol (Paseo Subagents)",
     "",
     "- **Right-sized delegation:** Handle small, single-file, or trivial changes directly. Delegate complex, cross-cutting, or specialist tasks to the matching roster member(s) below.",
@@ -192,8 +195,19 @@ function buildDelegationProtocolMarkdown(): string {
     "  - **Title prefix:** Start every subagent title with the exact bracketed role tag `[Role]` (e.g., `[Software Architect] Design auth schema`) so Team Forge's Session Dashboard and Flow Graph attribute the session accurately.",
     "  - **Provider / Model:** Pass the member's configured `<provider>/<model>` as `provider` (unless the user explicitly requests a different model).",
     "  - **Atomic, self-contained brief:** Give each subagent one clear objective, explicit file/folder scope boundaries, relevant constraints, and concrete acceptance criteria (do not force subagents to rediscover context you already know).",
+  ];
+
+  if (langInfo) {
+    lines.push(
+      `  - **Reporting language:** Instruct every subagent to write its reports, status updates, findings, and final handback summary in **${langInfo.nativeName} (${langInfo.englishName}, \`${langInfo.code}\`)** (keep code identifiers, file paths, commands, and verbatim error logs unchanged).`,
+    );
+  }
+
+  lines.push(
     "- **Execution & Synthesis:** Run independent specialist tasks in parallel; sequence dependent stages (e.g., Design -> Implementation -> Review/QA). Verify final results and synthesize one coherent response for the user.",
-  ].join("\n");
+  );
+
+  return lines.join("\n");
 }
 
 function buildLanguagePreferenceMarkdown(
@@ -206,6 +220,20 @@ function buildLanguagePreferenceMarkdown(
     "## Language Preference",
     "",
     `Communicate with the user in ${langInfo.nativeName} (${langInfo.englishName}, \`${langInfo.code}\`) unless the user explicitly writes in another language.`,
+  ].join("\n");
+}
+
+function buildSubagentReportingLanguageMarkdown(
+  preferredLanguage: SupportedLocale | undefined,
+): string | null {
+  if (!preferredLanguage) return null;
+  const langInfo = LOCALE_BY_CODE[preferredLanguage];
+  if (!langInfo) return null;
+  return [
+    "## Reporting Language",
+    "",
+    `Write all reports, progress updates, findings, verification summaries, and final handback responses to the orchestrator in **${langInfo.nativeName} (${langInfo.englishName}, \`${langInfo.code}\`)** (configured in Team Forge), even if the delegated task brief, source code, or logs are written in another language.`,
+    "Keep code snippets, file paths, symbol names, CLI commands, and exact error/log lines verbatim.",
   ].join("\n");
 }
 
@@ -252,9 +280,11 @@ export function buildSubagentPrompt(
     sections.push(["## Project Domain Context", "", ...domainSubsections].join("\n\n"));
   }
 
-  const languageSection = buildLanguagePreferenceMarkdown(options?.preferredLanguage);
-  if (languageSection) {
-    sections.push(languageSection);
+  const reportingLanguageSection = buildSubagentReportingLanguageMarkdown(
+    options?.preferredLanguage,
+  );
+  if (reportingLanguageSection) {
+    sections.push(reportingLanguageSection);
   }
 
   if (sections.length === 0) return null;
@@ -325,7 +355,7 @@ export function buildOrchestratorPrompt(
   sections.push(rosterParts.join("\n"));
 
   if (team.members.length > 0) {
-    sections.push(buildDelegationProtocolMarkdown());
+    sections.push(buildDelegationProtocolMarkdown(options?.preferredLanguage));
   }
 
   if (team.handoff.enabled) {
