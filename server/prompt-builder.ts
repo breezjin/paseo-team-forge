@@ -183,6 +183,84 @@ export function buildHandoffProtocolMarkdown(
   return lines.join("\n");
 }
 
+function buildDelegationProtocolMarkdown(): string {
+  return [
+    "## Delegation Protocol (Paseo Subagents)",
+    "",
+    "- **Right-sized delegation:** Handle small, single-file, or trivial changes directly. Delegate complex, cross-cutting, or specialist tasks to the matching roster member(s) below.",
+    "- **Subagent launch format (`create_agent`):**",
+    "  - **Title prefix:** Start every subagent title with the exact bracketed role tag `[Role]` (e.g., `[Software Architect] Design auth schema`) so Team Forge's Session Dashboard and Flow Graph attribute the session accurately.",
+    "  - **Provider / Model:** Pass the member's configured `<provider>/<model>` as `provider` (unless the user explicitly requests a different model).",
+    "  - **Atomic, self-contained brief:** Give each subagent one clear objective, explicit file/folder scope boundaries, relevant constraints, and concrete acceptance criteria (do not force subagents to rediscover context you already know).",
+    "- **Execution & Synthesis:** Run independent specialist tasks in parallel; sequence dependent stages (e.g., Design -> Implementation -> Review/QA). Verify final results and synthesize one coherent response for the user.",
+  ].join("\n");
+}
+
+function buildLanguagePreferenceMarkdown(
+  preferredLanguage: SupportedLocale | undefined,
+): string | null {
+  if (!preferredLanguage || preferredLanguage === "en") return null;
+  const langInfo = LOCALE_BY_CODE[preferredLanguage];
+  if (!langInfo) return null;
+  return [
+    "## Language Preference",
+    "",
+    `Communicate with the user in ${langInfo.nativeName} (${langInfo.englishName}, \`${langInfo.code}\`) unless the user explicitly writes in another language.`,
+  ].join("\n");
+}
+
+/**
+ * Pure renderer for specialist subagents spawned by an orchestrator.
+ * Deliberately excludes orchestrator instructions, the full team roster,
+ * heavy reference file dumps, and the handoff protocol to prevent role
+ * confusion and prompt bloat in child sessions.
+ */
+export function buildSubagentPrompt(
+  team: EffectiveTeam,
+  matchedMember: EffectiveMember | null,
+  options?: BuildOrchestratorPromptOptions,
+): string | null {
+  const sections: string[] = [];
+
+  if (matchedMember) {
+    sections.push(
+      [
+        "# Team Forge — Specialist Context",
+        "",
+        `- **Team:** ${team.globalTeamName} (\`${team.globalTeamId}\`)`,
+        `- **Assigned Role:** ${matchedMember.role} (\`${matchedMember.id}\`)`,
+        "- **Operating Mode:** You are a delegated specialist subagent, not the team orchestrator. Stay strictly within your assigned scope and acceptance criteria, avoid spawning unnecessary sub-orchestrations, and return a concise, verification-backed summary to the orchestrator.",
+      ].join("\n"),
+    );
+
+    const memberPrompt = matchedMember.prompt.trim();
+    if (memberPrompt.length > 0) {
+      sections.push(["## Specialist Instructions", "", memberPrompt].join("\n"));
+    }
+  }
+
+  const domainSubsections: string[] = [];
+  if (team.domainContext.summary && team.domainContext.summary.trim().length > 0) {
+    domainSubsections.push(["### Summary", "", team.domainContext.summary.trim()].join("\n"));
+  }
+  if (team.domainContext.rules.length > 0) {
+    domainSubsections.push(
+      ["### Project Rules", "", ...team.domainContext.rules.map((rule) => `- ${rule}`)].join("\n"),
+    );
+  }
+  if (domainSubsections.length > 0) {
+    sections.push(["## Project Domain Context", "", ...domainSubsections].join("\n\n"));
+  }
+
+  const languageSection = buildLanguagePreferenceMarkdown(options?.preferredLanguage);
+  if (languageSection) {
+    sections.push(languageSection);
+  }
+
+  if (sections.length === 0) return null;
+  return sections.join("\n\n");
+}
+
 /**
  * Pure renderer: converts a merged EffectiveTeam into an orchestrator Markdown
  * system prompt containing orchestrator instructions, project domain context,
@@ -246,21 +324,17 @@ export function buildOrchestratorPrompt(
   }
   sections.push(rosterParts.join("\n"));
 
+  if (team.members.length > 0) {
+    sections.push(buildDelegationProtocolMarkdown());
+  }
+
   if (team.handoff.enabled) {
     sections.push(buildHandoffProtocolMarkdown(team.handoff, team.orchestrator));
   }
 
-  if (options?.preferredLanguage && options.preferredLanguage !== "en") {
-    const langInfo = LOCALE_BY_CODE[options.preferredLanguage];
-    if (langInfo) {
-      sections.push(
-        [
-          "## Language Preference",
-          "",
-          `Communicate with the user in ${langInfo.nativeName} (${langInfo.englishName}, \`${langInfo.code}\`) unless the user explicitly writes in another language.`,
-        ].join("\n"),
-      );
-    }
+  const languageSection = buildLanguagePreferenceMarkdown(options?.preferredLanguage);
+  if (languageSection) {
+    sections.push(languageSection);
   }
 
   return sections.join("\n\n");

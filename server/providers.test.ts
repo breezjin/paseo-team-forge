@@ -1,13 +1,22 @@
 import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { describe, it } from "vitest";
 import type { GlobalTeam } from "../shared/schema";
+import { DEFAULT_TEAM_PROMPTS } from "./default-team";
 import {
   buildDefaultGlobalTeamFromCatalog,
+  formatCatalogForPrompt,
   resolveValidSelection,
   type ProviderCatalog,
 } from "./providers";
+import { DEFAULT_GLOBAL_TEAM } from "./store";
 import {
+  buildGlobalTeamSystemPrompt,
+  buildWorkspaceOverlaySystemPrompt,
   extractJsonFromText,
+  readWorkspaceHints,
   sanitizeGeneratedGlobalTeam,
   sanitizeGeneratedOverlay,
 } from "./team-generator";
@@ -64,15 +73,46 @@ describe("providers catalog helpers", () => {
     });
   });
 
-  it("builds default global team using live Paseo providers", () => {
+  it("builds default global team using live Paseo providers and unified structured prompts", () => {
     const team = buildDefaultGlobalTeamFromCatalog(MOCK_CATALOG);
     assert.equal(team.id, "core-engineering");
     assert.equal(team.orchestrator.provider, "claude");
     assert.equal(team.orchestrator.model, "claude-sonnet-4-6");
+    assert.equal(team.orchestrator.basePrompt, DEFAULT_TEAM_PROMPTS.orchestratorBasePrompt);
+    assert.equal(team.orchestrator.basePrompt, DEFAULT_GLOBAL_TEAM.orchestrator.basePrompt);
     assert.equal(team.members[0].provider, "claude");
     assert.equal(team.members[0].model, "claude-opus-4-6");
+    assert.equal(team.members[0].prompt, DEFAULT_TEAM_PROMPTS.architectPrompt);
     assert.equal(team.members[1].provider, "codex");
     assert.equal(team.members[1].model, "gpt-6.2-sol");
+    assert.equal(team.members[1].prompt, DEFAULT_TEAM_PROMPTS.engineerPrompt);
+    assert.equal(team.members[2].prompt, DEFAULT_TEAM_PROMPTS.reviewerPrompt);
+  });
+
+  it("formats provider catalog with default models first, descriptions, up to 30 models, and overflow count", () => {
+    const manyModels = Array.from({ length: 34 }, (_, idx) => ({
+      id: `model-${idx + 1}`,
+      label: `Model ${idx + 1}`,
+      description: idx === 33 ? "Flagship deep reasoning model" : undefined,
+      isDefault: idx === 33, // Placed at the end to verify default-first promotion
+    }));
+    const catalog: ProviderCatalog = {
+      providers: [
+        {
+          provider: "pi",
+          label: "Pi",
+          status: "ready",
+          enabled: true,
+          models: manyModels,
+        },
+      ],
+      defaultSelection: { provider: "pi", model: "model-34" },
+    };
+
+    const formatted = formatCatalogForPrompt(catalog);
+    assert.ok(formatted.includes("model-34 (default — Model 34 — Flagship deep reasoning model)"));
+    assert.ok(formatted.includes("model-18"));
+    assert.ok(formatted.includes("(+4 more)"));
   });
 });
 
@@ -179,5 +219,47 @@ describe("team-generator extraction & sanitization", () => {
     assert.equal(overlay.addMembers?.[0].id, "architect-2");
     assert.equal(overlay.addMembers?.[0].provider, "codex");
     assert.equal(overlay.addMembers?.[0].model, "gpt-5.4");
+  });
+
+  it("includes structured member prompt guidelines, DRY rules, replacePrompt, and safe refinement in generator prompts", () => {
+    const baseTeam = buildDefaultGlobalTeamFromCatalog(MOCK_CATALOG);
+    const globalPrompt = buildGlobalTeamSystemPrompt(MOCK_CATALOG, [baseTeam]);
+    assert.ok(globalPrompt.includes('"replacePrompt"'));
+    assert.ok(globalPrompt.includes("MECE Boundaries"));
+    assert.ok(globalPrompt.includes("Keep Shared Rules DRY"));
+    assert.ok(globalPrompt.includes("currentTeam"));
+    assert.ok(globalPrompt.includes("[Role]"));
+
+    const overlayPrompt = buildWorkspaceOverlaySystemPrompt(
+      MOCK_CATALOG,
+      [baseTeam],
+      baseTeam.id,
+    );
+    assert.ok(overlayPrompt.includes('"replacePrompt"'));
+    assert.ok(overlayPrompt.includes("Centralize Workspace Rules"));
+    assert.ok(overlayPrompt.includes("currentOverlay"));
+    assert.ok(overlayPrompt.includes("match the user's language"));
+  });
+
+  it("reads workspace directory layout and expanded manifest files while skipping noise directories", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "team-forge-hints-"));
+    try {
+      await mkdir(path.join(dir, "server"), { recursive: true });
+      await mkdir(path.join(dir, "node_modules", "ignored-pkg"), { recursive: true });
+      await mkdir(path.join(dir, ".git"), { recursive: true });
+      await writeFile(path.join(dir, "server", "app.ts"), "export {};\n", "utf8");
+      await writeFile(path.join(dir, "CLAUDE.md"), "# Claude Instructions\n", "utf8");
+      await writeFile(path.join(dir, "build.gradle.kts"), "plugins { kotlin(\"jvm\") }\n", "utf8");
+
+      const hints = await readWorkspaceHints(dir);
+      assert.ok(hints.includes("### Workspace Directory Layout"));
+      assert.ok(hints.includes("- server/ (app.ts)"));
+      assert.ok(hints.includes("### CLAUDE.md"));
+      assert.ok(hints.includes("### build.gradle.kts"));
+      assert.ok(!hints.includes("node_modules"));
+      assert.ok(!hints.includes(".git"));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

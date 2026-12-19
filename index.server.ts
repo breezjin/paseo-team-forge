@@ -25,7 +25,11 @@ import {
   listWorkspaceOrchestratorAgents,
   resolveHandoffEnabledForAgent,
 } from "./server/handoff";
-import { buildHandoffProtocolMarkdown } from "./server/prompt-builder";
+import {
+  buildHandoffProtocolMarkdown,
+  buildSubagentPrompt,
+} from "./server/prompt-builder";
+import { matchAgentToRosterMember } from "./shared/dashboard";
 import {
   buildDefaultGlobalTeamFromCatalog,
   fetchProviderCatalog,
@@ -563,7 +567,7 @@ export default function contribute(server: PluginServerContext) {
     }
   });
 
-  // Inject the merged orchestrator prompt, roster, and optional handoff tool whenever an interactive agent opens.
+  // Inject the merged orchestrator prompt (for root orchestrators) or scoped specialist context (for subagents).
   server.addHook("agent.open.before", async ({ request }, { paseo }) => {
     if (request.background || request.purpose !== "interactive") {
       return;
@@ -583,6 +587,53 @@ export default function contribute(server: PluginServerContext) {
       const resolved = await resolveWorkspaceTeam(request.cwd, undefined, { preferredLanguage });
       const disablePromptInjection =
         request.metadata?.[HANDOFF_METADATA_KEYS.disablePromptInjection] === true;
+
+      const rawParentId =
+        request.labels?.["paseo.parent-agent-id"] ??
+        request.labels?.["parentAgentId"] ??
+        (typeof request.metadata?.["paseo.parent-agent-id"] === "string"
+          ? request.metadata["paseo.parent-agent-id"]
+          : undefined);
+      const handoffFrom = request.metadata?.[HANDOFF_METADATA_KEYS.fromAgentId];
+      const isLegacyHandoffContinuation =
+        typeof handoffFrom === "string" && handoffFrom.trim().length > 0;
+      const isSubagentSession =
+        typeof rawParentId === "string" &&
+        rawParentId.trim().length > 0 &&
+        !isLegacyHandoffContinuation;
+
+      if (isSubagentSession) {
+        if (disablePromptInjection || !resolved.effectiveTeam) {
+          return;
+        }
+        const slashIdx = request.provider.indexOf("/");
+        const providerPart = slashIdx === -1 ? request.provider : request.provider.slice(0, slashIdx);
+        const modelPart = slashIdx === -1 ? undefined : request.provider.slice(slashIdx + 1);
+        const explicitMemberId =
+          typeof request.metadata?.["teamForge.memberId"] === "string"
+            ? request.metadata["teamForge.memberId"]
+            : undefined;
+        const matched = matchAgentToRosterMember({
+          title: request.title ?? "",
+          provider: providerPart,
+          model: modelPart,
+          explicitMemberId,
+          members: resolved.effectiveTeam.members,
+        });
+        const matchedMember = matched
+          ? (resolved.effectiveTeam.members.find((m) => m.id === matched.id) ?? null)
+          : null;
+        const subagentPrompt = buildSubagentPrompt(resolved.effectiveTeam, matchedMember, {
+          preferredLanguage,
+        });
+        if (!subagentPrompt) {
+          return;
+        }
+        return {
+          ...request,
+          appendSystemPrompt: [...(request.appendSystemPrompt ?? []), subagentPrompt],
+        };
+      }
 
       const handoffEnabled = resolveHandoffEnabledForAgent(
         request.metadata,

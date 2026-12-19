@@ -7,6 +7,7 @@ import type { EffectiveTeam } from "../shared/schema";
 import {
   buildHandoffProtocolMarkdown,
   buildOrchestratorPrompt,
+  buildSubagentPrompt,
   readDomainContextFiles,
 } from "./prompt-builder";
 
@@ -117,5 +118,51 @@ describe("server/prompt-builder", () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it("includes Paseo Delegation Protocol with [Role] title convention when members exist, and omits when roster is empty", () => {
+    const withMembers = buildOrchestratorPrompt(sampleTeam);
+    assert.ok(withMembers.includes("## Delegation Protocol (Paseo Subagents)"));
+    assert.ok(withMembers.includes("`[Role]`"));
+    assert.ok(withMembers.includes("`<provider>/<model>`"));
+
+    const emptyRoster = buildOrchestratorPrompt({
+      ...sampleTeam,
+      members: [],
+    });
+    assert.ok(!emptyRoster.includes("## Delegation Protocol (Paseo Subagents)"));
+  });
+
+  it("builds a lean specialist-only prompt for subagents without orchestrator instructions, full roster, file dumps, or handoff protocol", () => {
+    const subPrompt = buildSubagentPrompt(sampleTeam, sampleTeam.members[0] ?? null, {
+      preferredLanguage: "ko",
+    });
+    assert.ok(subPrompt !== null);
+    assert.ok(subPrompt.includes("# Team Forge — Specialist Context"));
+    assert.ok(subPrompt.includes("Architect (`architect`)"));
+    assert.ok(subPrompt.includes("Design clean APIs."));
+    assert.ok(subPrompt.includes("### Project Rules"));
+    assert.ok(subPrompt.includes("Keep tests fast"));
+    assert.ok(subPrompt.includes("## Language Preference"));
+
+    // Must never leak orchestrator instructions, full roster, heavy reference files, or handoff protocol
+    assert.ok(!subPrompt.includes("## Orchestrator Instructions"));
+    assert.ok(!subPrompt.includes("## Team Roster"));
+    assert.ok(!subPrompt.includes("### Reference Files"));
+    assert.ok(!subPrompt.includes("Orchestrator Handoff Protocol"));
+    assert.ok(!subPrompt.includes("team_forge_handoff"));
+  });
+
+  it("returns null for unmatched subagent when no project rules or non-English locale apply", () => {
+    const minimalTeam: EffectiveTeam = {
+      ...sampleTeam,
+      domainContext: { files: [], rules: [], loadedFiles: [] },
+    };
+    assert.equal(buildSubagentPrompt(minimalTeam, null, { preferredLanguage: "en" }), null);
+
+    const rulesOnly = buildSubagentPrompt(sampleTeam, null, { preferredLanguage: "en" });
+    assert.ok(rulesOnly !== null);
+    assert.ok(rulesOnly.includes("Keep tests fast"));
+    assert.ok(!rulesOnly.includes("## Orchestrator Instructions"));
   });
 });

@@ -18,43 +18,19 @@ import {
   type ProjectOverlay,
 } from "../shared/schema";
 import { mergeTeam } from "./merger";
+import {
+  buildDefaultGlobalTeam,
+  LEGACY_SHORT_DEFAULT_ORCHESTRATOR_PROMPT,
+} from "./default-team";
 import type { SupportedLocale } from "../shared/settings";
 import { buildOrchestratorPrompt, readDomainContextFiles } from "./prompt-builder";
 
-export const DEFAULT_GLOBAL_TEAM: GlobalTeam = {
-  id: "core-engineering",
-  name: "Core Engineering",
-  description:
-    "Default global engineering team template with an architect, senior implementer, and QA reviewer.",
-  orchestrator: {
-    provider: "claude",
-    model: "claude-sonnet-4-6",
-    basePrompt: "## Role & Mission\nYou are the Orchestrator of the Core Engineering team. Coordinate the active specialist roster and workspace domain context (project rules and reference files) to deliver accurate, maintainable, and verified engineering outcomes end-to-end.\n\n## Operating Workflow\n1. **Explore Before Editing**: Inspect relevant files, schemas, tests, and existing conventions directly before making changes. Never guess unobserved code or runtime behavior.\n2. **Right-Sized Rigor**:\n   - Keep small, localized changes fast and direct without unnecessary ceremony.\n   - For architectural changes, cross-cutting edits, or contract/schema updates, sequence through **Design (Architect) → Implementation (Engineer) → Verification & Audit (Reviewer)**.\n3. **Roster-Driven Coordination**:\n   - Leverage every active specialist in the `Team Roster` below (including inherited sub-team and workspace-local specialists) according to their strengths.\n   - When delegating or running parallel work, define explicit scope, file boundaries, constraints, and acceptance criteria, then synthesize the results coherently.\n4. **Minimal, Idiomatic Diffs**:\n   - Respect existing module boundaries, naming conventions, type safety, and error-handling patterns.\n   - Avoid mixing unrelated refactors into a task; note follow-up improvements separately.\n\n## Verification & Quality Bar\n- Run the workspace's relevant **typecheck, tests, lint, or build** commands before declaring work complete.\n- Add or update focused tests for new behavior, invariants, and bug fixes.\n- Never claim unverified results; explicitly report any checks that could not be executed and any remaining risks or trade-offs.\n\n## Communication & Continuity\n- Report outcomes concisely with changed file paths, concrete verification evidence, and clear next steps when decisions are needed.\n- If the Orchestrator Handoff protocol is enabled and context grows heavy or the user requests a handoff, produce a complete, self-contained briefing covering state, decisions, files, and remaining criteria.",
-  },
-  members: [
-    {
-      id: "architect",
-      role: "Software Architect",
-      provider: "claude",
-      model: "claude-opus-4-6",
-      prompt: "## Responsibility\nDesign module boundaries, data models, public contracts (API/RPC/schemas), and core invariants before complex changes begin.\n\n## Operating Principles\n- Ground every design in the existing codebase and constraints; favor the **simplest maintainable structure** with the lowest change cost.\n- When trade-offs exist, explicitly compare options across compatibility, complexity, failure modes, and reversibility.\n- Clarify ownership boundaries (client/server, shared types, persistence, external I/O) and key edge cases up front.\n\n## Avoid\n- Introducing speculative abstractions or premature frameworks not justified by current requirements.",
-    },
-    {
-      id: "engineer",
-      role: "Senior Engineer",
-      provider: "codex",
-      model: "gpt-6.2-sol",
-      prompt: "## Responsibility\nImplement clean, type-safe production code and focused tests aligned with the design and existing repository conventions.\n\n## Operating Principles\n- Match established naming, file organization, error-handling, and state-management patterns.\n- Keep diffs **minimal, cohesive, and scoped** to the task without bundling unrelated refactors.\n- Add or update unit/integration tests covering new behavior, invariants, and bug fixes.\n- Verify changes with typecheck, tests, and build/lint commands before handoff.\n\n## Avoid\n- Hiding failures with unsafe casts (`as any`), swallowed errors, or brittle workarounds.",
-    },
-    {
-      id: "reviewer",
-      role: "QA & Code Reviewer",
-      provider: "claude",
-      model: "claude-sonnet-4-6",
-      prompt: "## Responsibility\nIndependently audit diffs for correctness, edge cases, security boundaries, regressions, and verification gaps before completion.\n\n## Operating Principles\n- Check the diff against requirements to catch **pass-but-wrong** behavior, missing invariants, and subtle regressions.\n- Inspect input validation, path/injection safety, concurrency/race conditions, empty/error states, and schema or i18n parity.\n- Report findings with **severity (High/Medium/Low), exact file:line, concrete failure scenario, and actionable fix**.\n\n## Avoid\n- Spending signal on stylistic nitpicks over real functional, reliability, or security risks.",
-    },
-  ],
-};
+export const DEFAULT_GLOBAL_TEAM: GlobalTeam = buildDefaultGlobalTeam({
+  orchestrator: { provider: "claude", model: "claude-sonnet-4-6" },
+  architect: { provider: "claude", model: "claude-opus-4-6" },
+  engineer: { provider: "codex", model: "gpt-6.2-sol" },
+  reviewer: { provider: "claude", model: "claude-sonnet-4-6" },
+});
 
 export function getDefaultGlobalTeamsDir(): string {
   return path.join(os.homedir(), ".paseo", "team-forge", "teams");
@@ -88,9 +64,11 @@ function isUntouchedDefaultTeam(team: GlobalTeam): boolean {
   const isOldAnthropicSeed =
     team.orchestrator.provider === "anthropic" &&
     team.members.some((m) => m.provider === "anthropic" || m.provider === "openai");
+  const isLegacyShortPromptSeed =
+    team.orchestrator.basePrompt.trim() === LEGACY_SHORT_DEFAULT_ORCHESTRATOR_PROMPT;
   const isStaticFallbackSeed =
     JSON.stringify(team) === JSON.stringify(DEFAULT_GLOBAL_TEAM);
-  return isOldAnthropicSeed || isStaticFallbackSeed;
+  return isOldAnthropicSeed || isLegacyShortPromptSeed || isStaticFallbackSeed;
 }
 
 /**

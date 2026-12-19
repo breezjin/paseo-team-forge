@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { PaseoApi } from "./paseo-types";
 import { resolveGlobalTeam, wouldCreateInheritanceCycle } from "../shared/inheritance";
@@ -17,15 +17,44 @@ import {
   type ProviderCatalog,
 } from "./providers";
 
-const GENERATION_TIMEOUT_MS = 90_000;
+const GENERATION_TIMEOUT_MS = 150_000;
 const WORKSPACE_SNIPPET_FILES = [
   "AGENTS.md",
+  "CLAUDE.md",
   "README.md",
   "package.json",
   "pyproject.toml",
   "Cargo.toml",
   "go.mod",
+  "pom.xml",
+  "build.gradle.kts",
+  "build.gradle",
+  "docker-compose.yml",
+  "compose.yaml",
 ];
+const IGNORED_TREE_DIRS = new Set([
+  ".git",
+  ".hg",
+  ".svn",
+  "node_modules",
+  "dist",
+  "build",
+  "out",
+  ".next",
+  ".nuxt",
+  ".turbo",
+  ".cache",
+  ".venv",
+  "venv",
+  "__pycache__",
+  "target",
+  "vendor",
+  "coverage",
+  ".idea",
+  ".vscode",
+]);
+const MAX_TREE_TOP_ENTRIES = 30;
+const MAX_TREE_CHILD_ENTRIES = 10;
 const MAX_SNIPPET_CHARS = 2_400;
 
 export function slugifyId(input: string, fallback: string): string {
@@ -439,8 +468,66 @@ export function sanitizeGeneratedOverlay(
   };
 }
 
-async function readWorkspaceHints(workspaceDir: string): Promise<string> {
+async function listWorkspaceTreeSummary(workspaceDir: string): Promise<string | null> {
+  try {
+    const entries = await readdir(workspaceDir, { withFileTypes: true });
+    const filtered = entries
+      .filter((entry) => !IGNORED_TREE_DIRS.has(entry.name) && entry.name !== ".DS_Store")
+      .sort((a, b) => {
+        if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1;
+        return a.name.localeCompare(b.name);
+      });
+
+    if (filtered.length === 0) return null;
+
+    const shown = filtered.slice(0, MAX_TREE_TOP_ENTRIES);
+    const lines: string[] = [];
+
+    for (const entry of shown) {
+      if (entry.isDirectory()) {
+        try {
+          const childEntries = await readdir(path.join(workspaceDir, entry.name), {
+            withFileTypes: true,
+          });
+          const childNames = childEntries
+            .filter((child) => !IGNORED_TREE_DIRS.has(child.name) && child.name !== ".DS_Store")
+            .sort((a, b) => {
+              if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1;
+              return a.name.localeCompare(b.name);
+            })
+            .slice(0, MAX_TREE_CHILD_ENTRIES)
+            .map((child) => (child.isDirectory() ? `${child.name}/` : child.name));
+
+          lines.push(
+            childNames.length > 0
+              ? `- ${entry.name}/ (${childNames.join(", ")}${childEntries.length > MAX_TREE_CHILD_ENTRIES ? ", ..." : ""})`
+              : `- ${entry.name}/`,
+          );
+        } catch {
+          lines.push(`- ${entry.name}/`);
+        }
+      } else {
+        lines.push(`- ${entry.name}`);
+      }
+    }
+
+    if (filtered.length > MAX_TREE_TOP_ENTRIES) {
+      lines.push(`- ... (+${filtered.length - MAX_TREE_TOP_ENTRIES} more entries)`);
+    }
+
+    return `### Workspace Directory Layout\n${lines.join("\n")}`;
+  } catch {
+    return null;
+  }
+}
+
+export async function readWorkspaceHints(workspaceDir: string): Promise<string> {
   const sections: string[] = [];
+
+  const treeSummary = await listWorkspaceTreeSummary(workspaceDir);
+  if (treeSummary) {
+    sections.push(treeSummary);
+  }
 
   for (const relPath of WORKSPACE_SNIPPET_FILES) {
     try {
@@ -460,10 +547,10 @@ async function readWorkspaceHints(workspaceDir: string): Promise<string> {
 
   return sections.length > 0
     ? sections.join("\n\n")
-    : "(No AGENTS.md / README.md / manifest files found in workspace root.)";
+    : "(No directory layout, AGENTS.md, README.md, or manifest files found in workspace root.)";
 }
 
-function buildGlobalTeamSystemPrompt(
+export function buildGlobalTeamSystemPrompt(
   catalog: ProviderCatalog,
   existingTeams: GlobalTeam[] = [],
 ): string {
@@ -473,12 +560,14 @@ function buildGlobalTeamSystemPrompt(
       ? [
           "",
           'Existing Global Teams (optional: set "extends" to inherit from one as a sub-team):',
-          ...resolvedExisting.map(
-            (team) =>
-              `- ${team.id} (${team.name}): members = [${team.members
-                .map((m) => `${m.id} (${m.role})`)
-                .join(", ")}]`,
-          ),
+          ...resolvedExisting.map((team) => {
+            const desc = team.description ? ` — ${team.description}` : "";
+            const orch = `${team.orchestrator.provider}/${team.orchestrator.model}`;
+            const members = team.members
+              .map((m) => `${m.id} (${m.role}, ${m.provider}/${m.model})`)
+              .join(", ");
+            return `- ${team.id} (${team.name}${desc}) | orchestrator=${orch} | members=[${members}]`;
+          }),
         ]
       : [];
 
@@ -497,12 +586,12 @@ function buildGlobalTeamSystemPrompt(
     '  "team": {',
     '    "id": "kebab-case-slug",',
     '    "name": "Human Readable Team Name",',
-    '    "description": "Short description",',
+    '    "description": "Short description of the team purpose",',
     '    "extends": "<optional existing parent global team id if building a sub-team>",',
     '    "orchestrator": {',
     '      "provider": "<exact provider id from list>",',
     '      "model": "<exact model id from that provider>",',
-    '      "basePrompt": "Clear orchestration instructions"',
+    '      "basePrompt": "Structured orchestration workflow, delegation rules, shared team conventions, and verification gate"',
     "    },",
     '    "excludeMembers": ["<optional parent member id to exclude when extends is set>"],',
     '    "overrideMembers": {',
@@ -510,42 +599,49 @@ function buildGlobalTeamSystemPrompt(
     '        "role": "optional overridden role",',
     '        "provider": "<optional exact provider id>",',
     '        "model": "<optional exact model id>",',
-    '        "appendPrompt": "optional extra instructions appended to inherited member"',
+    '        "appendPrompt": "optional extra instructions appended to inherited member prompt",',
+    '        "replacePrompt": "optional full replacement prompt (use instead of appendPrompt when redefining the role)"',
     "      }",
     "    },",
     '    "members": [',
     "      {",
     '        "id": "kebab-case-member-id",',
-    '        "role": "Role Title",',
+    '        "role": "Concise Role Title",',
     '        "provider": "<exact provider id from list>",',
     '        "model": "<exact model id from that provider>",',
-    '        "prompt": "Actionable specialist instructions, standards, and boundaries"',
+    '        "prompt": "Structured specialist prompt: ## Responsibility, ## Owned Scope, ## Operating Principles, ## Boundaries / Avoid, ## Verification & Output"',
     "      }",
     "    ]",
     "  }",
     "}",
     "",
-    "Guidelines:",
-    "- Match the user's language (e.g., Korean if user wrote Korean, English if English) for name, description, roles, and prompts, while keeping IDs in ASCII kebab-case.",
-    '- If the user asks for a sub-team extending an existing team, set "extends" to that parent ID and put only sub-team-specific additions in "members" (using excludeMembers/overrideMembers for parent adjustments).',
-    "- Pick diverse, task-appropriate Paseo models from the available list when multiple providers/models exist.",
-    "- Keep member IDs unique and concise (e.g., architect, backend, frontend, security, qa).",
+    "Team Design Guidelines:",
+    "1. **Team Sizing & MECE Boundaries**: Default to 3–6 mutually exclusive, non-overlapping specialist roles unless the user explicitly asks for a smaller or larger organization. Every member must have a distinct, concrete responsibility with zero overlap.",
+    "2. **Actionable Specialist Prompts**: Structure each member's `prompt` with concise, concrete sections (`## Responsibility`, `## Owned Scope`, `## Operating Principles`, `## Boundaries / Avoid`, `## Verification & Output`). Avoid vague platitudes like 'write good code'.",
+    "3. **Keep Shared Rules DRY (No Duplication)**: Place team-wide conventions (shared return format, communication rules, global safety/tool policies) ONCE inside `orchestrator.basePrompt` instead of copying identical boilerplate blocks into every member's `prompt`. Keep each member's `prompt` focused solely on role-specific duties and boundaries so prompts stay lean and high-signal.",
+    "4. **Orchestrator Prompt Quality**: Make `orchestrator.basePrompt` specify explore-first habits, right-sized rigor (handle tiny tasks directly; delegate specialist/cross-cutting work), parallel vs. sequential coordination, Paseo subagent `[Role]` title prefixing for dashboard tracking, and mandatory verification before reporting completion.",
+    "5. **Model Selection by Role Tier**: Respect any provider/model preferences in the user's request or existing team. Do NOT force random cross-provider mixing if a primary provider fits best; instead match model capability tiers from the catalog (higher-reasoning models for orchestrator/architect/security review, balanced coding models for implementation, fast/lightweight models for docs or simple triage).",
+    "6. **Sub-team Inheritance & Safe Refinement**:",
+    '   - When building a sub-team (`"extends"`), include only sub-team-specific additions in `"members"` and use `excludeMembers` / `overrideMembers` (`appendPrompt` to extend, or `replacePrompt` when replacing conflicting parent instructions).',
+    "   - When refining an existing `currentTeam`, apply only the user's requested changes. Preserve existing well-crafted member prompts, roles, and settings without silently shortening or dropping untouched members.",
+    "7. **Language & Identifiers**: Match the user's language (or explicit language requirement) for `name`, `description`, `role`, `basePrompt`, `prompt`, and `summary`, while keeping JSON keys and `id` slugs in concise ASCII kebab-case (e.g., `architect`, `backend`, `frontend`, `security`, `qa`).",
   ].join("\n");
 }
 
-function buildWorkspaceOverlaySystemPrompt(
+export function buildWorkspaceOverlaySystemPrompt(
   catalog: ProviderCatalog,
   globalTeams: GlobalTeam[],
   preferredBaseTeamId: string,
 ): string {
   const resolvedTeams = resolveTeamsForGeneration(globalTeams);
   const teamsOverview = resolvedTeams
-    .map(
-      (team) =>
-        `- ${team.id} (${team.name}${team.extends ? `, extends ${team.extends}` : ""}): members = [${team.members
-          .map((m) => `${m.id} (${m.role}, ${m.provider}/${m.model})`)
-          .join(", ")}]`,
-    )
+    .map((team) => {
+      const desc = team.description ? ` — ${team.description}` : "";
+      const members = team.members
+        .map((m) => `${m.id} (${m.role}, ${m.provider}/${m.model})`)
+        .join(", ");
+      return `- ${team.id} (${team.name}${team.extends ? `, extends ${team.extends}` : ""}${desc}): members = [${members}]`;
+    })
     .join("\n");
 
   return [
@@ -566,9 +662,9 @@ function buildWorkspaceOverlaySystemPrompt(
     '  "overlay": {',
     '    "extends": "<existing global team id>",',
     '    "domainContext": {',
-    '      "summary": "Project domain and architecture summary",',
+    '      "summary": "Concrete project domain, tech stack, and architecture summary grounded in detected workspace files",',
     '      "files": ["AGENTS.md"],',
-    '      "rules": ["Concrete project rule 1", "Concrete project rule 2"]',
+    '      "rules": ["Concrete workspace-wide rule 1", "Concrete workspace-wide rule 2"]',
     "    },",
     '    "excludeMembers": ["<optional base member id to exclude>"],',
     '    "overrideMembers": {',
@@ -576,25 +672,31 @@ function buildWorkspaceOverlaySystemPrompt(
     '        "role": "optional overridden role",',
     '        "provider": "<optional exact Paseo provider id>",',
     '        "model": "<optional exact model id>",',
-    '        "appendPrompt": "optional extra project instructions appended to global prompt"',
+    '        "appendPrompt": "optional workspace-specific instructions appended to global prompt",',
+    '        "replacePrompt": "optional full replacement prompt when global prompt conflicts with this workspace"',
     "      }",
     "    },",
     '    "addMembers": [',
     "      {",
     '        "id": "kebab-case-local-member-id",',
-    '        "role": "Project Specialist Role",',
+    '        "role": "Workspace Specialist Role",',
     '        "provider": "<exact Paseo provider id>",',
     '        "model": "<exact model id>",',
-    '        "prompt": "Domain-specific instructions for this workspace"',
+    '        "prompt": "Structured workspace specialist prompt: ## Responsibility, ## Owned Scope (real repo paths), ## Operating Principles, ## Boundaries / Avoid, ## Verification"',
     "      }",
     "    ]",
     "  }",
     "}",
     "",
-    "Guidelines:",
-    "- Only put IDs in excludeMembers and overrideMembers that actually exist on the extended Global Team.",
-    "- Ensure addMembers IDs do not collide with non-excluded Global Team member IDs.",
-    "- Only include files in domainContext.files that are plausible workspace-relative files (e.g. AGENTS.md, README.md, docs/...).",
+    "Overlay Design Guidelines:",
+    "1. **Ground in Detected Workspace Structure**: Use ONLY real directories, tech stacks, and workspace-relative files visible in the detected workspace layout/snippets (do not invent non-existent paths or manifests).",
+    "2. **Centralize Workspace Rules**: Put shared project-wide constraints (build/test commands, coding standards, deployment/safety rules) ONCE in `domainContext.rules` rather than repeating them across every member override or `addMembers` prompt.",
+    "3. **Strict ID & Inheritance Hygiene**:",
+    "   - Only put IDs in `excludeMembers` and `overrideMembers` that actually exist on the extended Global Team.",
+    "   - Ensure `addMembers` IDs are concise ASCII kebab-case and do not collide with non-excluded Global Team member IDs.",
+    "   - Prefer `appendPrompt` to layer workspace context onto inherited members; use `replacePrompt` only when the inherited prompt conflicts with this project.",
+    "4. **Safe Refinement**: When refining an existing `currentOverlay`, modify only what the user asked for and preserve existing valid rules, files, overrides, and local members unless explicitly asked to remove them.",
+    "5. **Model Selection & Language**: Match model tiers from the catalog while respecting existing/preferred providers, and match the user's language (or explicit language requirement) for all natural-language fields.",
   ].join("\n");
 }
 
@@ -636,7 +738,9 @@ async function runBackgroundPromptGeneration(options: {
       throw new Error(result.error ?? "Background generator agent failed.");
     }
     if (result.status === "timeout") {
-      throw new Error("Team generation timed out after 90 seconds. Try a faster model.");
+      throw new Error(
+        `Team generation timed out after ${Math.round(GENERATION_TIMEOUT_MS / 1000)} seconds. Try a faster model.`,
+      );
     }
 
     if (result.lastMessage && result.lastMessage.trim().length > 0) {

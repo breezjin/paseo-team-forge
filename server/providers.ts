@@ -5,6 +5,7 @@ import type {
   ProviderSelection,
 } from "../shared/rpc";
 import type { GlobalTeam } from "../shared/schema";
+import { buildDefaultGlobalTeam } from "./default-team";
 
 const LEGACY_PROVIDER_ALIASES: Record<string, string[]> = {
   anthropic: ["claude"],
@@ -155,44 +156,29 @@ export function buildDefaultGlobalTeamFromCatalog(catalog: ProviderCatalog): Glo
   const engineerSel = pickRole(["codex", "claude", "pi", "gemini"], [/sol/i, /sonnet/i]);
   const reviewerSel = pickRole(["claude", "gemini", "codex", "pi"], [/sonnet/i, /haiku/i, /flash/i]);
 
-  return {
-    id: "core-engineering",
-    name: "Core Engineering",
-    description:
-      "Default global engineering team template configured with your active Paseo providers.",
-    orchestrator: {
-      provider: orchestratorSel.provider,
-      model: orchestratorSel.model,
-      basePrompt:
-        "Coordinate the specialist roster below. Break complex tasks into focused steps, delegate according to each specialist's role, and verify changes with tests before finishing.",
+  return buildDefaultGlobalTeam(
+    {
+      orchestrator: orchestratorSel,
+      architect: architectSel,
+      engineer: engineerSel,
+      reviewer: reviewerSel,
     },
-    members: [
-      {
-        id: "architect",
-        role: "Software Architect",
-        provider: architectSel.provider,
-        model: architectSel.model,
-        prompt:
-          "Design clear module boundaries, data models, and trade-offs. Prefer minimal, maintainable abstractions.",
-      },
-      {
-        id: "engineer",
-        role: "Senior Engineer",
-        provider: engineerSel.provider,
-        model: engineerSel.model,
-        prompt:
-          "Implement clean, type-safe changes adhering strictly to existing project conventions and error-handling patterns.",
-      },
-      {
-        id: "reviewer",
-        role: "QA & Code Reviewer",
-        provider: reviewerSel.provider,
-        model: reviewerSel.model,
-        prompt:
-          "Audit edge cases, security boundaries, and test coverage. Catch subtle regressions before completion.",
-      },
-    ],
-  };
+    {
+      description:
+        "Default global engineering team template configured with your active Paseo providers.",
+    },
+  );
+}
+
+const MAX_CATALOG_MODELS_PER_PROVIDER = 30;
+const MAX_MODEL_DESCRIPTION_CHARS = 60;
+
+function truncateModelDescription(description: string | undefined): string {
+  if (!description) return "";
+  const compact = description.replace(/\s+/g, " ").trim();
+  if (!compact) return "";
+  if (compact.length <= MAX_MODEL_DESCRIPTION_CHARS) return compact;
+  return `${compact.slice(0, MAX_MODEL_DESCRIPTION_CHARS - 1).trimEnd()}…`;
 }
 
 export function formatCatalogForPrompt(catalog: ProviderCatalog): string {
@@ -205,11 +191,25 @@ export function formatCatalogForPrompt(catalog: ProviderCatalog): string {
 
   return pool
     .map((entry) => {
-      const modelList = entry.models
-        .slice(0, 12)
-        .map((m) => `${m.id}${m.isDefault ? " (default)" : ""}${m.label !== m.id ? ` [${m.label}]` : ""}`)
+      // Ensure default model(s) always appear first before applying the cap.
+      const orderedModels = [
+        ...entry.models.filter((m) => m.isDefault),
+        ...entry.models.filter((m) => !m.isDefault),
+      ];
+      const shown = orderedModels.slice(0, MAX_CATALOG_MODELS_PER_PROVIDER);
+      const hiddenCount = orderedModels.length - shown.length;
+      const modelList = shown
+        .map((m) => {
+          const tags: string[] = [];
+          if (m.isDefault) tags.push("default");
+          if (m.label && m.label !== m.id) tags.push(m.label);
+          const desc = truncateModelDescription(m.description);
+          if (desc) tags.push(desc);
+          return tags.length > 0 ? `${m.id} (${tags.join(" — ")})` : m.id;
+        })
         .join(", ");
-      return `- provider: "${entry.provider}" (${entry.label}) -> models: ${modelList}`;
+      const overflowNote = hiddenCount > 0 ? `, ... (+${hiddenCount} more)` : "";
+      return `- provider: "${entry.provider}" (${entry.label}) -> models: ${modelList}${overflowNote}`;
     })
     .join("\n");
 }
